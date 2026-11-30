@@ -27,6 +27,7 @@ import { mediaId, toImageContent } from "./core/media.ts";
 import type { ImagePart } from "./agent/engine.ts";
 import type { Attachment } from "./types.ts";
 import { PiEngine, resolveModel, type AgentEngine, type RunResult } from "./agent/engine.ts";
+import { buildAbortNote } from "./agent/abort-note.ts";
 import { effectiveModelSettings, saveModelSettings, type ModelSettings } from "./ops/model-settings.ts";
 import { createTools, type RbExec } from "./agent/tools.ts";
 import { ApprovalGate } from "./core/approval.ts";
@@ -198,6 +199,8 @@ export class App {
   private sendsThisTurn = 0;
   /** 中止回滚重试的记账：pool → 最近一次回滚到的 seq 和已重试次数；成功发出后清掉 */
   private abortRetries = new Map<string, { seq: number; count: number }>();
+  /** 中止重试的接续说明：pool → 上一轮做到哪一步（程序整理）；下一轮带上这个池时取走 */
+  private abortNotes = new Map<string, string>();
   /** LLM 报错重试：pool → 这一批消息的 seq、已重试次数、下次可重试时间和原因 */
   private llmRetries = new Map<string, { seq: number; count: number; nextAt: number; reason: string }>();
   /** 不可重试错误冷却到什么时候；期间唤醒直接跳过，不打 LLM */
@@ -944,6 +947,16 @@ export class App {
     return { retry, giveUp };
   }
 
+  /** 这一轮涉及的池的接续说明；多个池共享同一份说明时只放一次。跑完再删（见 runWake）。 */
+  private peekAbortNotes(pools: Iterable<string>): string {
+    const notes = new Set<string>();
+    for (const pid of pools) {
+      const n = this.abortNotes.get(pid);
+      if (n) notes.add(n);
+    }
+    return [...notes].join("\n\n");
+  }
+
   /** 中止后不再自动重试：给受影响的私聊池发一条系统消息（不进上下文），并按 kind 去重。 */
   private async notifyAbort(pools: string[], reason: string): Promise<void> {
     const n = this.o.cfg.limits.errorNotice;
@@ -1226,10 +1239,14 @@ export class App {
       .map((p, i) => `${i + 1}. #${p.seq} 图片#${p.id}`)
       .join("\n");
     const omitted = entry.imageMsgs - images.length;
+    // 上一轮被中止回滚的池：把上一轮的进度接上，别让重试从零开始再撞同一面墙
+    const resumeNote = this.peekAbortNotes(involved);
+    if (resumeNote) entry.abortNoteChars = resumeNote.length;
+    const basePrompt = resumeNote ? `${prompt}\n\n${resumeNote}` : prompt;
     const fullPrompt = images.length
-      ? `${prompt}\n\n【附带图片】本轮附上 ${images.length} 张图片，按下面的顺序与上文出现的 [图片#id] 一一对应（不要当成同一张）：\n${imageIndex}`
+      ? `${basePrompt}\n\n【附带图片】本轮附上 ${images.length} 张图片，按下面的顺序与上文出现的 [图片#id] 一一对应（不要当成同一张）：\n${imageIndex}`
         + (omitted > 0 ? `\n更早的 ${omitted} 张这次没有附上；需要时用 chat action=view path=图片#id 单独读回。` : "")
-      : prompt;
+      : basePrompt;
     // 这个 session 已经聊掉多少 token：到顶就换个新会话接着聊，
     // 不然上下文越滚越大，每轮都按最贵的那档重发一遍。
     const sessionLimit = cfg.handoff.sessionTokenLimit ?? 0;
@@ -1252,6 +1269,8 @@ export class App {
       return finish("error", { error: msg, llmCalls: 0, tokens: 0 });
     }
     this.store.addUsage(day, res.llmCalls, res.tokens, 1, this.usageExtra(res));
+    // 接续说明已经送进模型了才算用掉；engine 起不来（上面 catch）时留着给下一次
+    for (const pid of involved) this.abortNotes.delete(pid);
 
     // 被压住 / 适配器失败 / 风格闸拦截都返回 ok:false：不能算「已发送」，
     // 否则中止或报错时会把消息当已读，用户等半天、池子里也不再唤醒。
@@ -1289,6 +1308,15 @@ export class App {
       rolledBack = retry.length > 0;
       if (retry.length) {
         entry.abortRetry = retry;
+        const note = buildAbortNote(res, {
+          reason,
+          idleMs: cfg.limits.turnTimeoutMs,
+          maxMs: Math.max(cfg.limits.turnTimeoutMs, cfg.limits.turnMaxMs ?? 1_800_000),
+        });
+        for (const pid of retry) {
+          if (note) this.abortNotes.set(pid, note);
+          else this.abortNotes.delete(pid);
+        }
         this.queue.enqueue(makeWake("message", retry, `abort-retry:${reason}`, [], this.clock.now()));
       }
       if (giveUp.length) {

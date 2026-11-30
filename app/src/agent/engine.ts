@@ -37,6 +37,12 @@ export interface RunResult {
   error?: string;
   handoffId?: number;
   contextTokens?: number | null;
+  /** 中止时还没返回的工具调用（卡在哪儿）；正常结束为空 */
+  pendingTools?: { name: string; args: unknown }[];
+  /** 超时中止时区分：idle = 太久没进展，ceiling = 一直在动但超过单轮上限 */
+  timeoutKind?: "idle" | "ceiling";
+  /** 本轮实际耗时（毫秒） */
+  elapsedMs?: number;
 }
 
 export interface RunLimits {
@@ -321,16 +327,46 @@ export class PiEngine implements AgentEngine {
   ): Promise<RunResult> {
     const out: RunResult = { assistantText: "", toolCalls: [], llmCalls: 0, tokens: 0, rawTokens: 0, cost: 0, cacheHit: 0, cacheMiss: 0, outTokens: 0, aborted: false };
     const n0 = s.messages.length;
-    const pendingArgs = new Map<string, unknown>();
-    const abort = (why: string) => { if (!out.aborted) { out.aborted = true; out.abortReason = why; void s.abort(); } };
+    const pendingArgs = new Map<string, { name: string; args: unknown }>();
+    const startedAt = Date.now();
+    // 超时是「空转」超时：每个事件（流式输出、工具开始/结束、一条消息结束）都算进展并重新计时，
+    // 所以长但在动的轮次不会被误杀；真卡住（模型不出字、工具不返回）才会 idle 超时。
+    // 另有绝对上限 turnMaxMs，防止一直有进展却永不结束。
+    const idleMs = Math.max(1, opts.timeoutMs ?? this.d.cfg.limits.turnTimeoutMs);
+    const maxMs = Math.max(idleMs, this.d.cfg.limits.turnMaxMs ?? 1_800_000);
+    const timeoutReason = opts.timeoutReason ?? "turn-timeout";
+    // 宽限期：abort 之后给审批/命令一点时间收尾。到了还回不来就强制返回，
+    // 不能让一个卡死的工具把整个 runner 队列和 App.stop() 一起拖住。
+    const graceMs = Math.max(0, this.d.cfg.limits.turnTimeoutGraceMs ?? 15_000);
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let hardTimer: ReturnType<typeof setTimeout> | undefined;
+    let resolveHard!: (v: "hard") => void;
+    const hard = new Promise<"hard">((r) => { resolveHard = r; });
+    const abort = (why: string, kind?: "idle" | "ceiling") => {
+      if (out.aborted) return;
+      out.aborted = true;
+      out.abortReason = why;
+      if (kind) out.timeoutKind = kind;
+      clearTimeout(idleTimer);
+      void s.abort();
+      hardTimer = setTimeout(() => resolveHard("hard"), graceMs);
+    };
+    const touch = () => {
+      if (out.aborted) return;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => abort(timeoutReason, "idle"), idleMs);
+    };
+    const ceilingTimer = setTimeout(() => abort(timeoutReason, "ceiling"), maxMs);
     const unsub = s.subscribe((ev: any) => {
-      if (ev.type === "tool_execution_start") pendingArgs.set(ev.toolCallId, ev.args);
+      touch();
+      if (ev.type === "tool_execution_start") pendingArgs.set(ev.toolCallId, { name: ev.toolName, args: ev.args });
       else if (ev.type === "tool_execution_end") {
         const r = preview(ev.result);
         const ok = (ev.result as { details?: { ok?: unknown } } | undefined)?.details?.ok;
-        out.toolCalls.push({ name: ev.toolName, args: pendingArgs.get(ev.toolCallId), result: r, isError: ev.isError, ...(typeof ok === "boolean" ? { ok } : {}) });
+        out.toolCalls.push({ name: ev.toolName, args: pendingArgs.get(ev.toolCallId)?.args, result: r, isError: ev.isError, ...(typeof ok === "boolean" ? { ok } : {}) });
         // 宿主命令审批被拒 / 超时：工具带 halt 回来，立刻打断本轮。
         // 不能让模型换个写法继续试，那等于审批形同虚设。
+        pendingArgs.delete(ev.toolCallId);
         const halt = (ev.result as { details?: { halt?: unknown } } | undefined)?.details?.halt;
         if (typeof halt === "string" && halt) abort(halt);
       } else if (ev.type === "message_end" && ev.message?.role === "assistant") {
@@ -364,16 +400,7 @@ export class PiEngine implements AgentEngine {
         else if (out.llmCalls >= limits.callsLeft) abort("daily-call-cap");
       }
     });
-    const timeoutMs = Math.max(1, opts.timeoutMs ?? this.d.cfg.limits.turnTimeoutMs);
-    const timeoutReason = opts.timeoutReason ?? "turn-timeout";
-    // 宽限期：abort 之后给审批/命令一点时间收尾。到了还回不来就强制返回，
-    // 不能让一个卡死的工具把整个 runner 队列和 App.stop() 一起拖住。
-    const graceMs = Math.max(0, this.d.cfg.limits.turnTimeoutGraceMs ?? 15_000);
-    const timer = setTimeout(() => abort(timeoutReason), timeoutMs);
-    let hardTimer: ReturnType<typeof setTimeout> | undefined;
-    const hard = new Promise<"hard">((resolve) => {
-      hardTimer = setTimeout(() => resolve("hard"), timeoutMs + graceMs);
-    });
+    touch();
     try {
       const promptDone = s.prompt(prompt, images?.length ? { images } : undefined)
         .then(() => "done" as const, (e) => {
@@ -384,12 +411,13 @@ export class PiEngine implements AgentEngine {
       if (winner === "hard") {
         out.aborted = true;
         out.abortReason ??= timeoutReason;
-        this.d.log.warn(`runPrompt 硬超时（${timeoutMs}+${graceMs}ms），强制结束本轮`);
+        this.d.log.warn(`runPrompt 强制结束（${out.abortReason}，宽限 ${graceMs}ms 内未收尾）`);
         // prompt 仍在后台跑：已经 abort 过，返回后由 run() 丢弃会话；这里只防止未处理 rejection
         void promptDone.catch(() => undefined);
       }
     } finally {
-      clearTimeout(timer);
+      clearTimeout(idleTimer);
+      clearTimeout(ceilingTimer);
       if (hardTimer) clearTimeout(hardTimer);
       unsub();
     }
@@ -407,6 +435,8 @@ export class PiEngine implements AgentEngine {
       if (out.error && /abort/i.test(out.error)) out.error = undefined;
     }
     out.assistantText = this.lastAssistantTextSince(s, n0);
+    out.elapsedMs = Date.now() - startedAt;
+    if (out.aborted && pendingArgs.size) out.pendingTools = [...pendingArgs.values()];
     return out;
   }
 

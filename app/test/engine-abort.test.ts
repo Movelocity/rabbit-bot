@@ -159,3 +159,113 @@ test("中止后交接还原为未消费，下一轮还能带上", async () => {
 });
 
 function sessPush(sess: any, message: any) { sess.messages.push(message); }
+test("空转超时：有事件进展就重新计时，总耗时超过 idle 窗口也不误杀", async () => {
+  const t = setup({ turnTimeoutMs: 80, turnTimeoutGraceMs: 0 });
+  const listeners: Array<(ev: any) => void> = [];
+  const sess: any = {
+    messages: [],
+    disposed: false,
+    subscribe(fn: (ev: any) => void) { listeners.push(fn); return () => undefined; },
+    async prompt() {
+      // 每 30ms 一个事件，共 300ms：总时长远超 80ms idle 窗口，但从不空转
+      for (let i = 0; i < 10; i++) {
+        await new Promise((r) => setTimeout(r, 30));
+        for (const l of listeners) l({ type: "message_update" });
+      }
+      sess.messages.push({ role: "assistant", content: [{ type: "text", text: "完成" }], stopReason: "stop" });
+    },
+    async abort() { /* noop */ },
+    getContextUsage() { return { tokens: 100 }; },
+    setActiveToolsByName() { /* none */ },
+    dispose() { sess.disposed = true; },
+  };
+  (t.engine as any).session = sess;
+  const res = await t.engine.run("hi", limits);
+  assert.equal(res.aborted, false, "有进展的长轮次不该被 idle 超时打断");
+  assert.equal(res.assistantText, "完成");
+  t.done();
+});
+
+test("空转超时仍能抓住真卡住的轮次（有过进展后静默也会中止）", async () => {
+  const t = setup({ turnTimeoutMs: 60, turnTimeoutGraceMs: 0 });
+  const listeners: Array<(ev: any) => void> = [];
+  const sess: any = {
+    messages: [],
+    disposed: false,
+    subscribe(fn: (ev: any) => void) { listeners.push(fn); return () => undefined; },
+    prompt() {
+      for (const l of listeners) l({ type: "tool_execution_start", toolCallId: "x", args: {} });
+      return new Promise<void>(() => undefined); // 之后再无任何事件
+    },
+    async abort() { /* noop */ },
+    getContextUsage() { return { tokens: 100 }; },
+    setActiveToolsByName() { /* none */ },
+    dispose() { sess.disposed = true; },
+  };
+  (t.engine as any).session = sess;
+  const res = await t.engine.run("hi", limits);
+  assert.equal(res.aborted, true);
+  assert.equal(res.abortReason, "turn-timeout");
+  t.done();
+});
+
+test("绝对上限：一直有进展但超过 turnMaxMs 也要中止", async () => {
+  const t = setup({ turnTimeoutMs: 60, turnTimeoutGraceMs: 0 });
+  t.cfg.limits.turnMaxMs = 200;
+  const listeners: Array<(ev: any) => void> = [];
+  let tick: ReturnType<typeof setInterval> | undefined;
+  const sess: any = {
+    messages: [],
+    disposed: false,
+    subscribe(fn: (ev: any) => void) { listeners.push(fn); return () => undefined; },
+    prompt() {
+      // 每 20ms 一个事件，永不结束：idle 永远不触发，只能靠绝对上限
+      tick = setInterval(() => { for (const l of listeners) l({ type: "message_update" }); }, 20);
+      return new Promise<void>(() => undefined);
+    },
+    async abort() { clearInterval(tick); },
+    getContextUsage() { return { tokens: 100 }; },
+    setActiveToolsByName() { /* none */ },
+    dispose() { sess.disposed = true; },
+  };
+  (t.engine as any).session = sess;
+  const t0 = Date.now();
+  const res = await t.engine.run("hi", limits);
+  const elapsed = Date.now() - t0;
+  clearInterval(tick);
+  assert.equal(res.aborted, true);
+  assert.equal(res.abortReason, "turn-timeout");
+  assert.equal(res.timeoutKind, "ceiling");
+  assert.ok(elapsed >= 190 && elapsed < 1000, `应在 turnMaxMs 附近中止，实际 ${elapsed}ms`);
+  t.done();
+});
+
+test("中止时记下卡住的工具和超时类型，已返回的工具不算卡住", async () => {
+  const t = setup({ turnTimeoutMs: 60, turnTimeoutGraceMs: 0 });
+  const listeners: Array<(ev: any) => void> = [];
+  const sess: any = {
+    messages: [],
+    disposed: false,
+    subscribe(fn: (ev: any) => void) { listeners.push(fn); return () => undefined; },
+    prompt() {
+      const emit = (ev: any) => { for (const l of listeners) l(ev); };
+      emit({ type: "tool_execution_start", toolCallId: "a", toolName: "read_file", args: { path: "/x" } });
+      emit({ type: "tool_execution_end", toolCallId: "a", toolName: "read_file", result: { content: [] }, isError: false });
+      emit({ type: "tool_execution_start", toolCallId: "b", toolName: "terminal", args: { cmd: "sleep 999" } });
+      return new Promise<void>(() => undefined);
+    },
+    async abort() { /* noop */ },
+    getContextUsage() { return { tokens: 100 }; },
+    setActiveToolsByName() { /* none */ },
+    dispose() { sess.disposed = true; },
+  };
+  (t.engine as any).session = sess;
+  const res = await t.engine.run("hi", limits);
+  assert.equal(res.aborted, true);
+  assert.equal(res.timeoutKind, "idle");
+  assert.deepEqual(res.toolCalls.map((c) => c.name), ["read_file"]);
+  assert.deepEqual(res.toolCalls[0].args, { path: "/x" });
+  assert.deepEqual(res.pendingTools, [{ name: "terminal", args: { cmd: "sleep 999" } }]);
+  assert.ok((res.elapsedMs ?? 0) >= 50);
+  t.done();
+});

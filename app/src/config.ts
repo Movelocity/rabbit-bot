@@ -75,9 +75,12 @@ export interface Config {
     dailyLlmCalls: number;
     /** 折算 token 日额度；负数 = 不设这条闸，只按钱（dailyCny）限额 */
     dailyTokens: number;
+    /** 空转超时：这么久没有任何事件（流式输出、工具开始/结束）就中止本轮；有进展会重新计时 */
     turnTimeoutMs: number;
     /** abort 后等工具收尾的宽限期；超过就强制返回（默认 15s） */
     turnTimeoutGraceMs?: number;
+    /** 单轮绝对上限（默认 30 分钟）：即使一直有进展也到点中止，防止永不结束 */
+    turnMaxMs?: number;
     /** 缓存命中的 token 按多少折算进日额度（DeepSeek 前缀缓存 = 0.1 价） */
     cacheReadRate: number;
     /** 一天最多花多少钱（人民币）。0 = 不算钱，只看 token / 调用次数 */

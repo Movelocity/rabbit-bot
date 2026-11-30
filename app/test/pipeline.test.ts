@@ -647,3 +647,34 @@ test("5xx/网络错误按退避重试，最多 3 次后放弃", async () => {
   assert.equal(calls, 4, "超过 3 次不再重试");
   await t.done();
 });
+
+test("中止重试带上接续说明：重试轮知道上一轮做到哪、卡在哪，用完即删", async () => {
+  const t = await setup();
+  const prompts: string[] = [];
+  (t.app.engine as any).run = async (prompt: string) => {
+    prompts.push(prompt);
+    if (prompts.length === 1) {
+      return {
+        assistantText: "", llmCalls: 3, tokens: 0, aborted: true, abortReason: "turn-timeout", timeoutKind: "idle",
+        toolCalls: [{ name: "read_file", args: { path: "/work/a.md" }, result: "第一行内容", isError: false }],
+        pendingTools: [{ name: "terminal", args: { cmd: "sleep 999" } }],
+      };
+    }
+    return {
+      assistantText: "", llmCalls: 1, tokens: 0, aborted: false,
+      toolCalls: [{ name: "chat", args: { action: "send", pool: "mock:dm-alice", content: "好了" }, result: "ok", isError: false, ok: true }],
+    };
+  };
+  t.dm("帮我看看");
+  await t.settle(30_000);
+  t.dm("再来一句");
+  await t.settle(30_000);
+  assert.equal(prompts.length, 3);
+  assert.doesNotMatch(prompts[0], /接续：上一轮被中止/);
+  assert.match(prompts[1], /接续：上一轮被中止/);
+  assert.match(prompts[1], /read_file .*\/work\/a\.md.*成功/);
+  assert.match(prompts[1], /卡住没返回的调用：terminal .*sleep 999/);
+  assert.ok(t.wakes[1].abortNoteChars > 0);
+  assert.doesNotMatch(prompts[2], /接续：上一轮被中止/, "接续说明只用一次");
+  await t.done();
+});
