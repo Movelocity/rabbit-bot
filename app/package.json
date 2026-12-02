@@ -22,6 +22,7 @@
     "web:typecheck": "npm --prefix webapp run typecheck",
     "idle": "node scripts/idle.mjs",
     "pm": "tsx scripts/pm-audit.ts",
+    "ufa": "tsx scripts/ufa.ts",
     "backfill-projects": "tsx scripts/backfill-task-projects.ts"
   },
   "keywords": [],

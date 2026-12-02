@@ -457,7 +457,27 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
               (url.searchParams.get("only") as "self" | "other" | null) ?? undefined,
             ));
           }
-          throw new HttpError(404, "用法：GET /v1/pools?archived=1、/v1/pools/:ref/messages、/v1/pools/:ref/search?q=、POST /v1/pools/:ref/archive");
+          if (parts.length === 4 && parts[3] === "send" && method === "POST") {
+            if (!d.hub) throw new HttpError(503, "聊天中枢没有就绪，暂时不能发消息");
+            const text = typeof body.text === "string"
+              ? body.text
+              : (typeof body.content === "string" ? body.content : "");
+            if (!text.trim()) throw new HttpError(400, "text 不能为空");
+            let ref = parts[2];
+            try { ref = decodeURIComponent(parts[2]); } catch { /* keep raw */ }
+            const pool = d.store.resolvePool(ref);
+            if (!pool) throw new HttpError(404, `没有找到会话池：${ref}`);
+            const sent = await d.hub.send(pool.pool_id, text, { direct: true });
+            if (!sent.ok) throw new HttpError(502, sent.error ?? "消息发送失败");
+            return reply(200, {
+              pool: d.store.poolAlias(pool.pool_id),
+              pool_id: pool.pool_id,
+              queued_for_review: !!sent.queuedForReview,
+              review_id: sent.reviewId ?? null,
+              sent_parts: sent.sentParts,
+            });
+          }
+          throw new HttpError(404, "用法：GET /v1/pools?archived=1、/v1/pools/:ref/messages、/v1/pools/:ref/search?q=、POST /v1/pools/:ref/archive、POST /v1/pools/:ref/send");
         }
         case "wakes": {
           if (parts.length === 2 && method === "GET") {
@@ -1177,6 +1197,14 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
               active_window_ms: d.cfg.scheduler.activeWindowMs,
             });
           }
+          if (parts.length === 3 && parts[2] === "paused" && (method === "PUT" || method === "POST")) {
+            if (typeof body.paused !== "boolean") {
+              throw new HttpError(400, "paused 必须是布尔值（true = 关闭内置 UFA 自动唤醒，false = 开启自动唤醒）");
+            }
+            d.store.setPaused(body.paused);
+            d.log?.info(body.paused ? "内置 UFA 已在线关闭（消息与事件继续入池，不自动唤醒）" : "内置 UFA 已在线恢复自动唤醒");
+            return reply(200, { paused: d.store.isPaused(), now: Date.now() });
+          }
           if (parts.length === 2 && method === "PUT") {
             let settings;
             try {
@@ -1198,7 +1226,7 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
             });
             return reply(200, effectiveSchedulerSettings(d.cfg));
           }
-          throw new HttpError(404, "用法：GET|PUT /v1/scheduler、GET /v1/scheduler/status");
+          throw new HttpError(404, "用法：GET|PUT /v1/scheduler、GET /v1/scheduler/status、PUT /v1/scheduler/paused");
         }
         case "adapters": {
           // 机器人列表：目前只有飞书，后续 IM 适配器接进来时在这里追加摘要

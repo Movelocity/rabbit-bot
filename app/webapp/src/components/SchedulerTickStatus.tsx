@@ -25,6 +25,9 @@ export function SchedulerTickStatus() {
 
   useEffect(() => {
     void load();
+    const onChanged = () => { void load(); };
+    window.addEventListener("rabbit-bot:scheduler-changed", onChanged);
+    return () => window.removeEventListener("rabbit-bot:scheduler-changed", onChanged);
   }, [load]);
 
   usePolling(load, 3000);

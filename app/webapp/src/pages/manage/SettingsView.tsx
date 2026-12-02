@@ -1,13 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useApi } from "../../lib/api-context.tsx";
+import { cx } from "../../lib/cx.ts";
 import { friendlyError, num } from "../../lib/format.ts";
 import type {
-  ContextLimitSettings, LimitStatus, MemoryReviewSettings, SchedulerSettings, SendReviewSettings,
-  SendReviewSettingsResponse, WatchdogSettings,
+  ContextLimitSettings,
+  LimitStatus,
+  MemoryReviewSettings,
+  SchedulerSettings,
+  SchedulerStatus,
+  SendReviewSettings,
+  SendReviewSettingsResponse,
+  WatchdogSettings,
 } from "../../lib/types.ts";
-import {
-  Button, Card, CardBody, CardHead, CardTitle, Field, Input, Kpi, KpiGrid, Select, StatusText,
-} from "../../components/ui.tsx";
+import { Badge, Button, CardTitle, Input, Select } from "../../components/ui.tsx";
+
+type Note = { text: string; error?: boolean };
 
 const DEFAULT_MEMORY_REVIEW: MemoryReviewSettings = {
   enabled: false,
@@ -28,33 +35,119 @@ const DEFAULT_SEND_REVIEW: SendReviewSettings = {
   overrides: {},
 };
 
+function InlineNote({ note }: { note: Note }) {
+  if (!note.text) return null;
+  return (
+    <span
+      role={note.error ? "alert" : "status"}
+      className={cx(
+        "max-w-[220px] truncate text-[11.5px]",
+        note.error ? "text-bad" : "text-ok",
+      )}
+      title={note.text}
+    >
+      {note.text}
+    </span>
+  );
+}
+
+function CompactField({
+  label,
+  children,
+  className,
+}: {
+  label: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <label className={cx("block min-w-0", className)}>
+      <span className="mb-1 block truncate text-[11px] text-muted" title={label}>
+        {label}
+      </span>
+      {children}
+    </label>
+  );
+}
+
+function SettingCard({
+  title,
+  badge,
+  hint,
+  note,
+  saving,
+  disabled,
+  onSave,
+  children,
+}: {
+  title: string;
+  badge?: ReactNode;
+  hint: ReactNode;
+  note: Note;
+  saving: boolean;
+  disabled?: boolean;
+  onSave: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <article className="flex flex-col gap-2 rounded-[12px] border border-border bg-surface px-3.5 py-3 shadow-[var(--rb-shadow)]">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <CardTitle className="text-[13.5px] leading-snug">{title}</CardTitle>
+          {badge}
+        </div>
+        <div className="flex flex-none items-center gap-2">
+          <InlineNote note={note} />
+          <Button
+            variant="primary"
+            size="xs"
+            disabled={saving || disabled}
+            onClick={onSave}
+          >
+            {saving ? "保存中…" : "保存"}
+          </Button>
+        </div>
+      </div>
+      <p className="text-[11.5px] leading-[1.45] text-muted">{hint}</p>
+      <div className="mt-auto pt-0.5">{children}</div>
+    </article>
+  );
+}
+
 export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
   const request = useApi();
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+
+  const [ufaPaused, setUfaPaused] = useState(false);
+  const [ufaStatus, setUfaStatus] = useState<Note>({ text: "" });
+  const [ufaSaving, setUfaSaving] = useState(false);
+
   const [privateSec, setPrivateSec] = useState("");
   const [groupSec, setGroupSec] = useState("");
   const [taskSec, setTaskSec] = useState("");
-  const [status, setStatus] = useState<{ text: string; error?: boolean }>({ text: "" });
+  const [status, setStatus] = useState<Note>({ text: "" });
   const [saving, setSaving] = useState(false);
 
   const [memoryReview, setMemoryReview] = useState<MemoryReviewSettings>(DEFAULT_MEMORY_REVIEW);
-  const [memoryStatus, setMemoryStatus] = useState<{ text: string; error?: boolean }>({ text: "" });
+  const [memoryStatus, setMemoryStatus] = useState<Note>({ text: "" });
   const [memorySaving, setMemorySaving] = useState(false);
 
   const [watchdog, setWatchdog] = useState<WatchdogSettings>(DEFAULT_WATCHDOG);
-  const [watchdogStatus, setWatchdogStatus] = useState<{ text: string; error?: boolean }>({ text: "" });
+  const [watchdogStatus, setWatchdogStatus] = useState<Note>({ text: "" });
   const [watchdogSaving, setWatchdogSaving] = useState(false);
 
   const [sendReview, setSendReview] = useState<SendReviewSettings>(DEFAULT_SEND_REVIEW);
   const [sendReviewReady, setSendReviewReady] = useState(true);
-  const [sendReviewStatus, setSendReviewStatus] = useState<{ text: string; error?: boolean }>({ text: "" });
+  const [sendReviewStatus, setSendReviewStatus] = useState<Note>({ text: "" });
   const [sendReviewSaving, setSendReviewSaving] = useState(false);
 
   const [limits, setLimits] = useState<LimitStatus | null>(null);
-  const [limitsStatus, setLimitsStatus] = useState<{ text: string; error?: boolean }>({ text: "" });
+  const [limitsStatus, setLimitsStatus] = useState<Note>({ text: "" });
   const [limitsSaving, setLimitsSaving] = useState(false);
 
   const [contextLimit, setContextLimit] = useState<ContextLimitSettings | null>(null);
-  const [contextLimitStatus, setContextLimitStatus] = useState<{ text: string; error?: boolean }>({ text: "" });
+  const [contextLimitStatus, setContextLimitStatus] = useState<Note>({ text: "" });
   const [contextLimitSaving, setContextLimitSaving] = useState(false);
 
   const apply = useCallback((s: SchedulerSettings) => {
@@ -64,14 +157,10 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
   }, []);
 
   const load = useCallback(async () => {
-    setStatus({ text: "加载中…" });
-    setMemoryStatus({ text: "加载中…" });
-    setWatchdogStatus({ text: "加载中…" });
-    setSendReviewStatus({ text: "加载中…" });
-    setLimitsStatus({ text: "加载中…" });
-    setContextLimitStatus({ text: "加载中…" });
+    setLoading(true);
     try {
-      const [s, m, w, sr, ls, cl] = await Promise.all([
+      const [st, s, m, w, sr, ls, cl] = await Promise.all([
+        request<SchedulerStatus>("/v1/scheduler/status"),
         request<SchedulerSettings>("/v1/scheduler"),
         request<MemoryReviewSettings>("/v1/memory-review"),
         request<WatchdogSettings>("/v1/watchdog"),
@@ -79,6 +168,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
         request<LimitStatus>("/v1/limits"),
         request<ContextLimitSettings>("/v1/context-limit"),
       ]);
+      setUfaPaused(!!st.paused);
       apply(s);
       setMemoryReview(m);
       setWatchdog(w);
@@ -91,19 +181,11 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
         overrides: sr.overrides ?? {},
       });
       setSendReviewReady(sr.ready !== false);
-      setStatus({ text: "" });
-      setMemoryStatus({ text: "" });
-      setWatchdogStatus({ text: "" });
-      setSendReviewStatus({ text: "" });
-      setLimitsStatus({ text: "" });
-      setContextLimitStatus({ text: "" });
+      setLoadError("");
     } catch (e) {
-      setStatus({ text: `加载失败：${friendlyError(e)}`, error: true });
-      setMemoryStatus({ text: `加载失败：${friendlyError(e)}`, error: true });
-      setWatchdogStatus({ text: `加载失败：${friendlyError(e)}`, error: true });
-      setSendReviewStatus({ text: `加载失败：${friendlyError(e)}`, error: true });
-      setLimitsStatus({ text: `加载失败：${friendlyError(e)}`, error: true });
-      setContextLimitStatus({ text: `加载失败：${friendlyError(e)}`, error: true });
+      setLoadError(`加载失败：${friendlyError(e)}`);
+    } finally {
+      setLoading(false);
     }
   }, [request, apply]);
 
@@ -132,7 +214,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
       body[key] = Math.round(seconds * 1000);
     }
     setSaving(true);
-    setStatus({ text: "保存中…" });
+    setStatus({ text: "" });
     try {
       apply(
         await request<SchedulerSettings>("/v1/scheduler", {
@@ -140,7 +222,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
           body,
         }),
       );
-      setStatus({ text: "已保存并生效" });
+      setStatus({ text: "已保存" });
     } catch (e) {
       setStatus({ text: `保存失败：${friendlyError(e)}`, error: true });
     } finally {
@@ -150,7 +232,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
 
   const saveMemoryReview = async () => {
     setMemorySaving(true);
-    setMemoryStatus({ text: "保存中…" });
+    setMemoryStatus({ text: "" });
     try {
       setMemoryReview(
         await request<MemoryReviewSettings>("/v1/memory-review", {
@@ -158,7 +240,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
           body: memoryReview,
         }),
       );
-      setMemoryStatus({ text: "已保存并生效" });
+      setMemoryStatus({ text: "已保存" });
     } catch (e) {
       setMemoryStatus({ text: `保存失败：${friendlyError(e)}`, error: true });
     } finally {
@@ -168,7 +250,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
 
   const saveWatchdog = async () => {
     setWatchdogSaving(true);
-    setWatchdogStatus({ text: "保存中…" });
+    setWatchdogStatus({ text: "" });
     try {
       setWatchdog(
         await request<WatchdogSettings>("/v1/watchdog", {
@@ -176,7 +258,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
           body: watchdog,
         }),
       );
-      setWatchdogStatus({ text: "已保存并生效" });
+      setWatchdogStatus({ text: "已保存" });
     } catch (e) {
       setWatchdogStatus({ text: `保存失败：${friendlyError(e)}`, error: true });
     } finally {
@@ -186,7 +268,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
 
   const saveSendReview = async () => {
     setSendReviewSaving(true);
-    setSendReviewStatus({ text: "保存中…" });
+    setSendReviewStatus({ text: "" });
     try {
       const saved = await request<SendReviewSettingsResponse>("/v1/send-review", {
         method: "PUT",
@@ -204,7 +286,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
         overrides: saved.overrides ?? {},
       });
       setSendReviewReady(saved.ready !== false);
-      setSendReviewStatus({ text: "已保存并生效" });
+      setSendReviewStatus({ text: "已保存" });
     } catch (e) {
       setSendReviewStatus({ text: `保存失败：${friendlyError(e)}`, error: true });
     } finally {
@@ -215,7 +297,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
   const saveLimits = async () => {
     if (!limits) return;
     setLimitsSaving(true);
-    setLimitsStatus({ text: "保存中…" });
+    setLimitsStatus({ text: "" });
     try {
       setLimits(
         await request<LimitStatus>("/v1/limits", {
@@ -227,7 +309,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
           },
         }),
       );
-      setLimitsStatus({ text: "已保存，下一轮唤醒生效" });
+      setLimitsStatus({ text: "已保存，下一轮生效" });
     } catch (e) {
       setLimitsStatus({ text: `保存失败：${friendlyError(e)}`, error: true });
     } finally {
@@ -238,7 +320,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
   const saveContextLimit = async () => {
     if (!contextLimit) return;
     setContextLimitSaving(true);
-    setContextLimitStatus({ text: "保存中…" });
+    setContextLimitStatus({ text: "" });
     try {
       setContextLimit(
         await request<ContextLimitSettings>("/v1/context-limit", {
@@ -246,7 +328,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
           body: { tokenLimit: contextLimit.tokenLimit },
         }),
       );
-      setContextLimitStatus({ text: "已保存，下一轮唤醒生效" });
+      setContextLimitStatus({ text: "已保存，下一轮生效" });
     } catch (e) {
       setContextLimitStatus({ text: `保存失败：${friendlyError(e)}`, error: true });
     } finally {
@@ -254,178 +336,239 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
     }
   };
 
-  const setLimitNumber = (key: keyof Pick<LimitStatus, "dailyLlmCalls" | "dailyTokens" | "dailyCny">, raw: string) => {
+  const saveUfaSwitch = async () => {
+    setUfaSaving(true);
+    setUfaStatus({ text: "" });
+    try {
+      const saved = await request<{ paused: boolean }>("/v1/scheduler/paused", {
+        method: "PUT",
+        body: { paused: ufaPaused },
+      });
+      setUfaPaused(!!saved.paused);
+      setUfaStatus({ text: saved.paused ? "已切至仅入池" : "已开启自动唤醒" });
+      window.dispatchEvent(new Event("rabbit-bot:scheduler-changed"));
+    } catch (e) {
+      setUfaStatus({ text: `保存失败：${friendlyError(e)}`, error: true });
+    } finally {
+      setUfaSaving(false);
+    }
+  };
+
+  const setLimitNumber = (
+    key: keyof Pick<LimitStatus, "dailyLlmCalls" | "dailyTokens" | "dailyCny">,
+    raw: string,
+  ) => {
     setLimits((x) => (x ? { ...x, [key]: raw === "" ? 0 : Number(raw) } : x));
   };
 
   return (
-    <>
-      <Card>
-        <CardHead>
-          <CardTitle>唤醒间隔</CardTitle>
-        </CardHead>
-        <CardBody>
-          <div className="grid grid-cols-[minmax(120px,220px)_minmax(180px,300px)] gap-3 max-[820px]:grid-cols-1">
-            <Field label="私聊唤醒间隔（秒）">
+    <div className="max-w-5xl space-y-2.5">
+      {loadError ? (
+        <p
+          role="alert"
+          className="rounded-[9px] border border-bad/30 bg-rose-soft px-3 py-2 text-[12px] text-bad"
+        >
+          {loadError}
+        </p>
+      ) : null}
+
+      <article className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-[12px] border border-border bg-surface px-3.5 py-2.5 shadow-[var(--rb-shadow)]">
+        <div className="min-w-[240px] flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className={cx(
+                "size-[8px] flex-none rounded-full",
+                ufaPaused ? "bg-amber" : "bg-ok",
+              )}
+            />
+            <CardTitle className="text-[13.5px] leading-snug">内置 UFA 在线开关</CardTitle>
+            <Badge variant={ufaPaused ? "warn" : "done"}>
+              {ufaPaused ? "仅入池" : "自动唤醒"}
+            </Badge>
+          </div>
+          <p className="mt-0.5 text-[11.5px] leading-[1.45] text-muted">
+            关闭后消息与任务池事件照常入库，但内置调度器、看门狗与记忆梳理不再自动唤醒模型（适合交由外部定时 UFA 接管）。
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 max-[520px]:w-full">
+          <InlineNote note={ufaStatus} />
+          <div className="w-[228px] max-[520px]:flex-1">
+            <Select
+              compact
+              value={ufaPaused ? "off" : "on"}
+              onValueChange={(value) => setUfaPaused(value === "off")}
+              options={[
+                { value: "on", label: "开启（内置自动唤醒）" },
+                { value: "off", label: "关闭（仅收发入池，外部接管）" },
+              ]}
+              ariaLabel="内置 UFA 在线开关"
+            />
+          </div>
+          <Button
+            variant="primary"
+            size="xs"
+            disabled={loading || ufaSaving}
+            onClick={() => void saveUfaSwitch()}
+          >
+            {ufaSaving ? "保存中…" : "保存"}
+          </Button>
+        </div>
+      </article>
+
+      <div className="grid gap-2.5 min-[1100px]:grid-cols-2">
+        <SettingCard
+          title="唤醒间隔"
+          badge={
+            groupSec !== "" && Number(groupSec) === 0 ? (
+              <Badge variant="warn">群聊不唤醒</Badge>
+            ) : undefined
+          }
+          hint={
+            <>
+              单位：秒。群聊填 <code>0</code> 时消息只入库、不被 tick 或 @ 唤醒；私聊、任务、日程照常。
+            </>
+          }
+          note={status}
+          saving={saving}
+          disabled={loading}
+          onSave={() => void save()}
+        >
+          <div className="grid grid-cols-3 gap-2 max-[520px]:grid-cols-1">
+            <CompactField label="私聊（秒）">
               <Input
+                compact
+                className="tabular-nums"
                 type="number"
                 min={1}
                 step={1}
                 value={privateSec}
                 onChange={(e) => setPrivateSec(e.target.value)}
               />
-            </Field>
-            <Field label="群聊唤醒间隔（秒）">
+            </CompactField>
+            <CompactField label="群聊（秒，0=关闭）">
               <Input
+                compact
+                className="tabular-nums"
                 type="number"
                 min={0}
                 step={1}
                 value={groupSec}
                 onChange={(e) => setGroupSec(e.target.value)}
               />
-            </Field>
-            <Field label="任务群唤醒间隔（秒）">
+            </CompactField>
+            <CompactField label="任务群（秒）">
               <Input
+                compact
+                className="tabular-nums"
                 type="number"
                 min={1}
                 step={1}
                 value={taskSec}
                 onChange={(e) => setTaskSec(e.target.value)}
               />
-            </Field>
+            </CompactField>
           </div>
-          <p className="mt-3 text-sm text-muted">
-            群聊唤醒间隔填 <code>0</code> 表示不自动唤醒群聊：群消息照常入库，但不会被 tick 或 @ 唤醒；私聊、任务、日程不受影响。
-          </p>
-          <div className="my-3">
-            <Button variant="primary" disabled={saving} onClick={() => void save()}>
-              {saving ? "保存中…" : "保存"}
-            </Button>
-          </div>
-          <StatusText text={status.text} error={status.error} />
-        </CardBody>
-      </Card>
+        </SettingCard>
 
-      <Card className="mt-4">
-        <CardHead>
-          <CardTitle>日额度</CardTitle>
-        </CardHead>
-        <CardBody>
-          <p className="mb-3 text-sm text-muted">
-            每天到量后不再唤醒模型。调用次数 / 折算 token 填 <code>-1</code> 表示不限；花费上限填 <code>0</code> 表示不按钱限额。
-            保存后下一轮唤醒生效，重启仍保留。
-          </p>
-          {limits ? (
+        <SettingCard
+          title="日额度"
+          badge={limits ? <Badge>{limits.today.day}</Badge> : undefined}
+          hint={
             <>
-              <KpiGrid>
-                <Kpi
-                  label={`今日调用（${limits.today.day}）`}
-                  value={num(limits.today.llm_calls)}
-                  note={limits.dailyLlmCalls < 0 ? "额度不限" : `剩 ${num(limits.today.calls_left ?? 0)} 次`}
-                />
-                <Kpi
-                  label="今日折算 token"
-                  value={num(limits.today.tokens)}
-                  note={limits.dailyTokens < 0 ? "额度不限" : `剩 ${num(limits.today.tokens_left ?? 0)}`}
-                />
-                <Kpi
-                  label="今日花费"
-                  value={`¥${Number(limits.today.cost_cny || 0).toFixed(2)}`}
-                  note={limits.dailyCny > 0 ? `剩 ¥${Number(limits.today.cny_left ?? 0).toFixed(2)}` : "额度不限"}
-                />
-              </KpiGrid>
-              <div className="grid grid-cols-[minmax(120px,220px)_minmax(180px,300px)] gap-3 max-[820px]:grid-cols-1">
-                <Field label="每日调用次数（-1 不限）">
+              当日达上限后停止唤醒，下一轮生效。调用 / token 填 <code>-1</code> 不限，花费填 <code>0</code> 不限。
+            </>
+          }
+          note={limitsStatus}
+          saving={limitsSaving}
+          disabled={!limits}
+          onSave={() => void saveLimits()}
+        >
+          {limits ? (
+            <div className="space-y-2">
+              <div className="grid grid-cols-3 divide-x divide-border rounded-[8px] border border-border bg-surface2/60 py-1 text-[11px] max-[520px]:grid-cols-1 max-[520px]:divide-x-0 max-[520px]:divide-y">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-1 px-2.5 py-0.5">
+                  <span className="text-muted">
+                    今日 <b className="font-semibold tabular-nums text-text">{num(limits.today.llm_calls)}</b> 次
+                  </span>
+                  <span className="text-[10.5px] tabular-nums text-faint">
+                    {limits.dailyLlmCalls < 0 ? "不限" : `剩 ${num(limits.today.calls_left ?? 0)}`}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-baseline justify-between gap-x-1 px-2.5 py-0.5">
+                  <span className="text-muted">
+                    Token <b className="font-semibold tabular-nums text-text">{num(limits.today.tokens)}</b>
+                  </span>
+                  <span className="text-[10.5px] tabular-nums text-faint">
+                    {limits.dailyTokens < 0 ? "不限" : `剩 ${num(limits.today.tokens_left ?? 0)}`}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-baseline justify-between gap-x-1 px-2.5 py-0.5">
+                  <span className="text-muted">
+                    花费 <b className="font-semibold tabular-nums text-text">¥{Number(limits.today.cost_cny || 0).toFixed(2)}</b>
+                  </span>
+                  <span className="text-[10.5px] tabular-nums text-faint">
+                    {limits.dailyCny > 0 ? `剩 ¥${Number(limits.today.cny_left ?? 0).toFixed(2)}` : "不限"}
+                  </span>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2 max-[520px]:grid-cols-1">
+                <CompactField label="调用上限（-1 不限）">
                   <Input
+                    compact
+                    className="tabular-nums"
                     type="number"
                     min={-1}
                     step={1}
                     value={limits.dailyLlmCalls}
                     onChange={(e) => setLimitNumber("dailyLlmCalls", e.target.value)}
                   />
-                </Field>
-                <Field label="每日折算 token（-1 不限）">
+                </CompactField>
+                <CompactField label="Token 上限（-1 不限）">
                   <Input
+                    compact
+                    className="tabular-nums"
                     type="number"
                     min={-1}
                     step={1}
                     value={limits.dailyTokens}
                     onChange={(e) => setLimitNumber("dailyTokens", e.target.value)}
                   />
-                </Field>
-                <Field label="每日花费上限（元，0 = 不限）">
+                </CompactField>
+                <CompactField label="花费上限（元，0 不限）">
                   <Input
+                    compact
+                    className="tabular-nums"
                     type="number"
                     min={0}
                     step={0.01}
                     value={limits.dailyCny}
                     onChange={(e) => setLimitNumber("dailyCny", e.target.value)}
                   />
-                </Field>
+                </CompactField>
               </div>
-              <div className="my-3">
-                <Button variant="primary" disabled={limitsSaving} onClick={() => void saveLimits()}>
-                  {limitsSaving ? "保存中…" : "保存"}
-                </Button>
-              </div>
-            </>
+            </div>
           ) : (
-            <p className="text-sm text-muted">正在读取额度…</p>
+            <p className="text-[12px] text-muted">正在读取额度…</p>
           )}
-          <StatusText text={limitsStatus.text} error={limitsStatus.error} />
-        </CardBody>
-      </Card>
+        </SettingCard>
 
-      <Card className="mt-4">
-        <CardHead>
-          <CardTitle>上下文交接</CardTitle>
-        </CardHead>
-        <CardBody>
-          <p className="mb-3 text-sm text-muted">
-            上下文涨到这一档就写交接文档、换一个新会话，避免越聊越贵。避免长上下文降智。
-          </p>
-          {contextLimit ? (
-            <>
-              <div className="grid grid-cols-[minmax(120px,220px)_minmax(180px,300px)] gap-3 max-[820px]:grid-cols-1">
-                <Field label="上下文上限">
-                  <Select
-                    value={String(contextLimit.tokenLimit)}
-                    onValueChange={(value) => setContextLimit((x) => (x ? { ...x, tokenLimit: Number(value) } : x))}
-                    options={[
-                      { value: "60000", label: "60k" },
-                      { value: "100000", label: "100k" },
-                      { value: "200000", label: "200k" },
-                      { value: "500000", label: "500k" },
-                      { value: "800000", label: "800k" },
-                    ]}
-                    ariaLabel="上下文交接阈值"
-                  />
-                </Field>
-              </div>
-              <div className="my-3">
-                <Button variant="primary" disabled={contextLimitSaving} onClick={() => void saveContextLimit()}>
-                  {contextLimitSaving ? "保存中…" : "保存"}
-                </Button>
-              </div>
-            </>
-          ) : (
-            <p className="text-sm text-muted">正在读取上下文阈值…</p>
-          )}
-          <StatusText text={contextLimitStatus.text} error={contextLimitStatus.error} />
-        </CardBody>
-      </Card>
-
-      <Card className="mt-4">
-        <CardHead>
-          <CardTitle>后台记忆梳理</CardTitle>
-        </CardHead>
-        <CardBody>
-          <p className="mb-3 text-sm text-muted">
-            到点后另起一个只带 `memory` 工具的会话，把最近的对话里值得留下的事实整理出来。技能和业务关系不走这里。默认关闭。
-          </p>
-          <div className="grid grid-cols-[minmax(120px,220px)_minmax(180px,300px)] gap-3 max-[820px]:grid-cols-1">
-            <Field label="总开关">
+        <SettingCard
+          title="后台记忆梳理"
+          badge={
+            <Badge variant={memoryReview.enabled ? "done" : "default"}>
+              {memoryReview.enabled ? "已开启" : "已关闭"}
+            </Badge>
+          }
+          hint="到点另起仅带 memory 工具的会话提炼近期事实；技能与业务关系不走此处。"
+          note={memoryStatus}
+          saving={memorySaving}
+          disabled={loading}
+          onSave={() => void saveMemoryReview()}
+        >
+          <div className="grid grid-cols-3 gap-2 max-[520px]:grid-cols-1">
+            <CompactField label="总开关">
               <Select
+                compact
                 value={memoryReview.enabled ? "on" : "off"}
                 onValueChange={(value) => setMemoryReview((x) => ({ ...x, enabled: value === "on" }))}
                 options={[
@@ -434,9 +577,11 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
                 ]}
                 ariaLabel="后台记忆梳理总开关"
               />
-            </Field>
-            <Field label="每 N 个用户回合">
+            </CompactField>
+            <CompactField label="每 N 个用户回合">
               <Input
+                compact
+                className="tabular-nums"
                 type="number"
                 min={1}
                 max={1000}
@@ -444,9 +589,11 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
                 value={memoryReview.everyTurns}
                 onChange={(e) => setMemoryReview((x) => ({ ...x, everyTurns: Number(e.target.value) }))}
               />
-            </Field>
-            <Field label="最小间隔（秒）">
+            </CompactField>
+            <CompactField label="最小间隔（秒）">
               <Input
+                compact
+                className="tabular-nums"
                 type="number"
                 min={30}
                 max={86400}
@@ -454,30 +601,31 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
                 value={memoryReview.minIntervalSec}
                 onChange={(e) => setMemoryReview((x) => ({ ...x, minIntervalSec: Number(e.target.value) }))}
               />
-            </Field>
+            </CompactField>
           </div>
-          <div className="my-3">
-            <Button variant="primary" disabled={memorySaving} onClick={() => void saveMemoryReview()}>
-              {memorySaving ? "保存中…" : "保存"}
-            </Button>
-          </div>
-          <StatusText text={memoryStatus.text} error={memoryStatus.error} />
-        </CardBody>
-      </Card>
+        </SettingCard>
 
-      <Card className="mt-4">
-        <CardHead>
-          <CardTitle>发完消息后的看门狗</CardTitle>
-        </CardHead>
-        <CardBody>
-          <p className="mb-3 text-sm text-muted">
-            发完消息后静默 N 秒，另起一个无工具会话复核最后一条：如果是「万事俱备、只欠用户点头」的项目内动作，
-            就往池里插一条系统消息并立即执行。待办是发聊天消息、要用户做业务取舍或给权限时不会自动放行。
-            提示词在「人设与提示词」里改 <code>watchdog</code> 和 <code>watchdog-system</code>。默认关闭。
-          </p>
-          <div className="grid grid-cols-[minmax(120px,220px)_minmax(180px,300px)] gap-3 max-[820px]:grid-cols-1">
-            <Field label="总开关">
+        <SettingCard
+          title="发完消息后的看门狗"
+          badge={
+            <Badge variant={watchdog.enabled ? "done" : "default"}>
+              {watchdog.enabled ? "已开启" : "已关闭"}
+            </Badge>
+          }
+          hint={
+            <>
+              发消息静默 N 秒后无工具复核：仅自动放行「只欠点头」的项目内动作（提示词见 <code>watchdog</code>）。
+            </>
+          }
+          note={watchdogStatus}
+          saving={watchdogSaving}
+          disabled={loading}
+          onSave={() => void saveWatchdog()}
+        >
+          <div className="grid grid-cols-3 gap-2 max-[520px]:grid-cols-1">
+            <CompactField label="总开关">
               <Select
+                compact
                 value={watchdog.enabled ? "on" : "off"}
                 onValueChange={(value) => setWatchdog((x) => ({ ...x, enabled: value === "on" }))}
                 options={[
@@ -486,9 +634,11 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
                 ]}
                 ariaLabel="看门狗总开关"
               />
-            </Field>
-            <Field label="静默多久后复核（秒）">
+            </CompactField>
+            <CompactField label="静默多久后复核（秒）">
               <Input
+                compact
+                className="tabular-nums"
                 type="number"
                 min={1}
                 max={3600}
@@ -496,9 +646,11 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
                 value={Math.round(watchdog.delayMs / 1000)}
                 onChange={(e) => setWatchdog((x) => ({ ...x, delayMs: Number(e.target.value) * 1000 }))}
               />
-            </Field>
-            <Field label="同一池冷却（秒）">
+            </CompactField>
+            <CompactField label="同一池冷却（秒）">
               <Input
+                compact
+                className="tabular-nums"
                 type="number"
                 min={0}
                 max={86400}
@@ -506,65 +658,100 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
                 value={Math.round(watchdog.cooldownMs / 1000)}
                 onChange={(e) => setWatchdog((x) => ({ ...x, cooldownMs: Number(e.target.value) * 1000 }))}
               />
-            </Field>
+            </CompactField>
           </div>
-          <div className="my-3">
-            <Button variant="primary" disabled={watchdogSaving} onClick={() => void saveWatchdog()}>
-              {watchdogSaving ? "保存中…" : "保存"}
-            </Button>
-          </div>
-          <StatusText text={watchdogStatus.text} error={watchdogStatus.error} />
-        </CardBody>
-      </Card>
+        </SettingCard>
 
-      <Card className="mt-4">
-        <CardHead>
-          <CardTitle>发送审核</CardTitle>
-        </CardHead>
-        <CardBody>
-          <p className="mb-3 text-sm text-muted">
-            agent 发出的消息先在审批房预览，主人贴 OK / 👍 才真正发到聊天；贴 No / 👎 或超时就不发。
-            按会话的开关在「会话」页顶部：主聊天（main chat）默认直接发，任务汇报也只发主聊天；需要审的群单独打开。默认关闭。
-          </p>
-          {!sendReviewReady && (
-            <p className="mb-3 text-sm text-bad">
-              审批房还没配好：先在 config/local.json 的 sendReview（或 approval）里填 platform / roomId / ownerIds，重启后才能打开。
-            </p>
+        <SettingCard
+          title="上下文交接"
+          badge={
+            contextLimit ? (
+              <Badge variant="info">{Math.round(contextLimit.tokenLimit / 1000)}k</Badge>
+            ) : undefined
+          }
+          hint="上下文涨到这一档即自动写交接文档并切换新会话，避免越聊越贵与长上下文降智。下一轮生效。"
+          note={contextLimitStatus}
+          saving={contextLimitSaving}
+          disabled={!contextLimit}
+          onSave={() => void saveContextLimit()}
+        >
+          {contextLimit ? (
+            <CompactField label="上下文上限" className="sm:max-w-[220px]">
+              <Select
+                compact
+                value={String(contextLimit.tokenLimit)}
+                onValueChange={(value) =>
+                  setContextLimit((x) => (x ? { ...x, tokenLimit: Number(value) } : x))
+                }
+                options={[
+                  { value: "60000", label: "60k" },
+                  { value: "100000", label: "100k" },
+                  { value: "200000", label: "200k" },
+                  { value: "500000", label: "500k" },
+                  { value: "800000", label: "800k" },
+                ]}
+                ariaLabel="上下文交接阈值"
+              />
+            </CompactField>
+          ) : (
+            <p className="text-[12px] text-muted">正在读取上下文阈值…</p>
           )}
-          <div className="grid grid-cols-[minmax(120px,220px)_minmax(180px,300px)] gap-3 max-[820px]:grid-cols-1">
-            <Field label="总开关">
-              <Select
-                value={sendReview.enabled ? "on" : "off"}
-                onValueChange={(value) => setSendReview((x) => ({ ...x, enabled: value === "on" }))}
-                options={[
-                  { value: "off", label: "关闭（全部直接发）" },
-                  { value: "on", label: "开启" },
-                ]}
-                ariaLabel="发送审核总开关"
-              />
-            </Field>
-            <Field label="未单独设置的会话">
-              <Select
-                value={sendReview.defaultReview ? "review" : "direct"}
-                onValueChange={(value) => setSendReview((x) => ({ ...x, defaultReview: value === "review" }))}
-                options={[
-                  { value: "review", label: "需审批" },
-                  { value: "direct", label: "直接发送" },
-                ]}
-                ariaLabel="发送审核默认策略"
-              />
-            </Field>
-          </div>
+        </SettingCard>
 
-          <div className="my-3">
-            <Button variant="primary" disabled={sendReviewSaving} onClick={() => void saveSendReview()}>
-              {sendReviewSaving ? "保存中…" : "保存"}
-            </Button>
+        <SettingCard
+          title="发送审核"
+          badge={
+            !sendReviewReady ? (
+              <Badge variant="closed">未配审批房</Badge>
+            ) : (
+              <Badge variant={sendReview.enabled ? "done" : "default"}>
+                {sendReview.enabled ? "已开启" : "已关闭"}
+              </Badge>
+            )
+          }
+          hint="消息先在审批房预览，贴 OK/👍 才发出；主聊天默认直发，单群开关在「会话」页顶部。"
+          note={sendReviewStatus}
+          saving={sendReviewSaving}
+          disabled={loading}
+          onSave={() => void saveSendReview()}
+        >
+          <div className="space-y-2">
+            {!sendReviewReady && (
+              <p className="rounded-[7px] border border-bad/30 bg-rose-soft px-2 py-1 text-[11px] leading-snug text-bad">
+                审批房未配置：需在 config/local.json 的 sendReview（或 approval）配置 platform / roomId / ownerIds 并重启。
+              </p>
+            )}
+            <div className="grid grid-cols-2 gap-2 max-[520px]:grid-cols-1">
+              <CompactField label="总开关">
+                <Select
+                  compact
+                  value={sendReview.enabled ? "on" : "off"}
+                  onValueChange={(value) => setSendReview((x) => ({ ...x, enabled: value === "on" }))}
+                  options={[
+                    { value: "off", label: "关闭（全部直接发）" },
+                    { value: "on", label: "开启" },
+                  ]}
+                  ariaLabel="发送审核总开关"
+                />
+              </CompactField>
+              <CompactField label="未单独设置的会话">
+                <Select
+                  compact
+                  value={sendReview.defaultReview ? "review" : "direct"}
+                  onValueChange={(value) =>
+                    setSendReview((x) => ({ ...x, defaultReview: value === "review" }))
+                  }
+                  options={[
+                    { value: "review", label: "需审批" },
+                    { value: "direct", label: "直接发送" },
+                  ]}
+                  ariaLabel="发送审核默认策略"
+                />
+              </CompactField>
+            </div>
           </div>
-          <StatusText text={sendReviewStatus.text} error={sendReviewStatus.error} />
-        </CardBody>
-      </Card>
-
-    </>
+        </SettingCard>
+      </div>
+    </div>
   );
 }

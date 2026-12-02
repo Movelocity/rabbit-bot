@@ -10,7 +10,7 @@ import { cx } from "../lib/cx.ts";
 import type { BadgeVariant } from "../lib/format.ts";
 
 type ButtonVariant = "default" | "primary" | "ghost" | "danger";
-type ButtonSize = "md" | "sm";
+type ButtonSize = "md" | "sm" | "xs";
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   default: "bg-surface2 text-text hover:brightness-95",
@@ -22,6 +22,7 @@ const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
 const BUTTON_SIZES: Record<ButtonSize, string> = {
   md: "px-3.5 py-2",
   sm: "px-2.5 py-1.5 text-[13px]",
+  xs: "px-2.5 py-1 text-[12px] rounded-[7px]",
 };
 
 export function Button({
@@ -118,13 +119,28 @@ export function CardBody({ className, ...props }: HTMLAttributes<HTMLDivElement>
   );
 }
 
-export const inputClass =
-  "w-full rounded-[9px] border border-border bg-surface px-3 py-2.5 outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/25";
+export const inputBaseClass =
+  "w-full rounded-[9px] border border-border bg-surface outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/25";
+
+export const inputClass = cx(inputBaseClass, "px-3 py-2.5");
 
 export const textareaClass = cx(inputClass, "min-h-[44px] resize-y");
 
-export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
-  return <input className={cx(inputClass, className)} {...props} />;
+export function Input({
+  compact,
+  className,
+  ...props
+}: InputHTMLAttributes<HTMLInputElement> & { compact?: boolean }) {
+  return (
+    <input
+      className={cx(
+        inputBaseClass,
+        compact ? "px-2.5 py-1.5 text-[13px]" : "px-3 py-2.5",
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
 export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
@@ -176,6 +192,7 @@ export function Select({
   ariaLabel,
   disabled,
   nowrap = false,
+  compact = false,
 }: {
   value: string;
   onValueChange: (value: string) => void;
@@ -186,6 +203,7 @@ export function Select({
   disabled?: boolean;
   /** 选项文字不换行，超长省略 */
   nowrap?: boolean;
+  compact?: boolean;
 }) {
   const radixValue = value === "" ? SELECT_EMPTY_VALUE : value;
   return (
@@ -197,7 +215,8 @@ export function Select({
       <SelectPrimitive.Trigger
         aria-label={ariaLabel}
         className={cx(
-          "group flex w-full min-w-0 items-center justify-between gap-2 rounded-[9px] border border-border bg-surface px-3 py-2.5 text-left outline-none transition",
+          "group flex w-full min-w-0 items-center justify-between gap-2 rounded-[9px] border border-border bg-surface text-left outline-none transition",
+          compact ? "px-2.5 py-1.5 text-[13px]" : "px-3 py-2.5",
           "focus:border-accent focus:ring-2 focus:ring-accent/25 disabled:opacity-55",
           className,
         )}

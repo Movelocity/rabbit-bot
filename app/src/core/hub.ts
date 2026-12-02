@@ -321,7 +321,11 @@ export class Hub {
   }
 
   /** send(pool, content)：审核 → 表情解析 → 发送 → 等待约 1 秒确认 → 收集期间新消息 */
-  async send(poolRef: string, content: string, opts: { internal?: boolean; reviewed?: boolean } = {}): Promise<SendOutcome> {
+  async send(
+    poolRef: string,
+    content: string,
+    opts: { internal?: boolean; reviewed?: boolean; direct?: boolean } = {},
+  ): Promise<SendOutcome> {
     const pool = this.store.resolvePool(poolRef);
     if (!pool) return { ok: false, error: `未知的池 ${poolRef}`, sentParts: [], newMessages: [] };
     const adapter = this.adapters.get(pool.platform);
@@ -329,7 +333,7 @@ export class Hub {
     if (!content.trim()) return { ok: false, error: "内容为空", sentParts: [], newMessages: [] };
 
     // 节奏：想是一次想完的，发要一条一条发。系统提示不排队（那是通知，不是她说话）
-    if (!opts.internal && this.cfg.send.pacing?.enabled) {
+    if (!opts.internal && !opts.direct && this.cfg.send.pacing?.enabled) {
       const wait = waitBefore(this.lastSendLen, this.lastSendAt, Date.now());
       if (wait > 0) await sleep(wait);
     }
@@ -337,7 +341,8 @@ export class Hub {
     // 这期间他要是又说话了，这一句就先压住不发。
     // 她是在「上一条消息」的基础上想好这几句的；人已经补了新信息，
     // 照着旧前提继续说是最像机器的一件事。原话退回去，让她看完再决定发不发、改不改。
-    if (!opts.internal && !opts.reviewed) {
+    // direct=true（外部 UFA 显式指定目标池发送）不做跨池拦截，避免被忽略的群聊未读挡住发送。
+    if (!opts.internal && !opts.reviewed && !opts.direct) {
       const fresh = this.takeUnread(undefined, { excludeTask: true });
       if (fresh.length) {
         return { ok: false, held: true, heldText: content, error: "发之前来了新消息", sentParts: [], newMessages: fresh };
@@ -355,7 +360,7 @@ export class Hub {
         kind: pool.kind,
         content,
         deliver: async () => {
-          const sent = await this.send(poolRef, content, { reviewed: true });
+          const sent = await this.send(poolRef, content, { reviewed: true, direct: opts.direct });
           return { ok: sent.ok, error: sent.error };
         },
         notifyUnsent: (decision) => this.emitUnsent(pool, content, decision),
@@ -394,7 +399,7 @@ export class Hub {
       await flush();
     } catch (e) {
       this.log.error(`发送失败 ${pool.pool_id}`, e);
-      return { ok: false, error: (e as Error).message, sentParts: parts, newMessages: opts.internal || opts.reviewed ? [] : this.takeUnread(undefined, { excludeTask: true }) };
+      return { ok: false, error: (e as Error).message, sentParts: parts, newMessages: opts.internal || opts.reviewed || opts.direct ? [] : this.takeUnread(undefined, { excludeTask: true }) };
     }
     // 节奏的基准：这一条发出去的时刻和长度，决定下一条要等多久
     if (!opts.internal && parts.length) {
@@ -421,6 +426,6 @@ export class Hub {
     // internal 的系统提示不能吃掉未读：它只是通知，用户的话还得等下次唤醒去读。
     // reviewed 是审核通过后的补发，此刻没有一轮 agent 在等返回值；吃掉未读会让新消息
     // 既没进下一轮 prompt、也不再触发唤醒。留着，交给调度器下一次唤醒去读。
-    return { ok: true, sentParts: parts, newMessages: opts.internal || opts.reviewed ? [] : this.takeUnread(undefined, { excludeTask: true }) };
+    return { ok: true, sentParts: parts, newMessages: opts.internal || opts.reviewed || opts.direct ? [] : this.takeUnread(undefined, { excludeTask: true }) };
   }
 }
