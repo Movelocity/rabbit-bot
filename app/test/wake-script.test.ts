@@ -6,6 +6,11 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { App } from "../src/app.ts";
+import { loadConfig } from "../src/config.ts";
 import { Store } from "../src/core/db.ts";
 import { wakePrompt } from "../src/agent/prompt.ts";
 import { render } from "../src/agent/template.ts";
@@ -99,4 +104,134 @@ test("状态行：不再展示主动次数与上次主动", () => {
   assert.match(p, /距上次对话：/);
   assert.doesNotMatch(p, /上次主动/);
   assert.doesNotMatch(p, /今天已主动/);
+});
+
+test("连续相同文本消息折叠为 (×n)，不跨他人消息或非文本附件误合", () => {
+  const s = mkStore();
+  const base = Date.parse("2026-12-03T10:00:00Z");
+  const ins = (id: string, sender: string, text: string, offsetMin: number, media: "text" | "image" = "text") =>
+    s.insertMessage({
+      platform: "feishu", external_chat_id: "c_fold", pool_kind: "group", msg_id: id,
+      sender_id: sender, sender_name: sender, ts: base + offsetMin * 60_000, text,
+      reply_to: null, mentions: [], is_mention_me: false, media_type: media,
+    })!;
+
+  // 近期上下文：连续 3 条相同文本折叠，夹在后面的另一条独立保留
+  const c1 = ins("c1", "ou_a", "打卡", 0);
+  const c2 = ins("c2", "ou_a", "打卡", 1);
+  const c3 = ins("c3", "ou_a", "打卡", 2);
+  const c4 = ins("c4", "ou_b", "收到", 3);
+  s.advanceCursor(c4.pool_id, c4.seq);
+
+  // 未读：连续 2 条相同文本折叠；中间别人插话后同文不再合并；两张无 id 图片不合并
+  const u1 = ins("u1", "ou_a", "+1", 10);
+  const u2 = ins("u2", "ou_a", "+1", 12);
+  const u3 = ins("u3", "ou_b", "+1", 13);
+  const u4 = ins("u4", "ou_a", "+1", 14);
+  const u5 = ins("u5", "ou_a", "[图片]", 15, "image");
+  const u6 = ins("u6", "ou_a", "[图片]", 16, "image");
+
+  const wake = mkWake("message");
+  wake.pools = new Set([u1.pool_id]);
+  const p = wakePrompt(s, {
+    wake,
+    now: base + 20 * 60_000,
+    unread: [u1, u2, u3, u4, u5, u6],
+    context: new Map([[c1.pool_id, [c1, c2, c3, c4]]]),
+  });
+
+  // 近期上下文不带 seq，3 条「打卡」合并成 1 条 (×3)
+  assert.match(p, /18:00~12-03 18:02 ou_a\(u_[0-9a-f]+\) \(×3\): 打卡/);
+  // 未读消息带起止 seq，u1~u2 合并成 (×2)，u3 和 u4 各自独立
+  assert.match(p, new RegExp(`#${u1.seq}~#${u2.seq} .*ou_a\\(u_[0-9a-f]+\\) \\(×2\\): \\+1`));
+  assert.match(p, new RegExp(`#${u3.seq} .*ou_b\\(u_[0-9a-f]+\\): \\+1`));
+  assert.match(p, new RegExp(`#${u4.seq} .*ou_a\\(u_[0-9a-f]+\\): \\+1`));
+  // 两张图片绝不能合并成 (×2)
+  assert.doesNotMatch(p, /\(×2\): \[图片\]/);
+  assert.match(p, new RegExp(`#${u5.seq} .*\\[图片\\]`));
+  assert.match(p, new RegExp(`#${u6.seq} .*\\[图片\\]`));
+});
+
+test("schedule 池不注入历史已读事件作为近期上下文，避免跨日程污染", () => {
+  const s = mkStore();
+  const now = Date.parse("2026-12-03T10:00:00Z");
+  const poolId = ensureSchedulePool(s);
+  const old = appendScheduleEvent(s, {
+    id: 1, title: "一次性旧检查", content: "检查某台测试服务是否重启完成",
+    kind: "delay", cron: null, delay_minutes: 15, next_at: now - 86_400_000, status: "done",
+    last_fired_at: now - 86_400_000, created_at: now - 90_000_000, updated_at: now - 86_400_000,
+  }, now - 86_400_000);
+  s.advanceCursor(poolId, old.seq);
+
+  const cur = appendScheduleEvent(s, {
+    id: 2, title: "每日汇总", content: "整理今日任务进展发到主聊天",
+    kind: "cron", cron: "0 18 * * 1-5", delay_minutes: null, next_at: now, status: "active",
+    last_fired_at: null, created_at: now - 86_400_000, updated_at: now,
+  }, now);
+
+  const wake = mkWake("schedule");
+  wake.pools = new Set([poolId]);
+  const p = wakePrompt(s, {
+    wake,
+    now,
+    unread: [cur],
+    context: new Map([[poolId, [old]]]),
+  });
+
+  assert.doesNotMatch(p, /近期上下文/);
+  assert.doesNotMatch(p, /一次性旧检查/);
+  assert.match(p, /整理今日任务进展发到主聊天/);
+});
+
+test("App.handleWake 首次唤醒 schedule 池时不读取历史已读日程", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "rabbit-bot-sched-wake-"));
+  const cfg = { ...loadConfig(), dataDir };
+  const noopLog: any = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {}, wake: () => {} };
+  const app = new App({
+    cfg, model: { id: "fake/model" } as any, modelRuntime: {} as any,
+    logger: noopLog, dbFile: ":memory:", inMemorySessions: true,
+  });
+  const prompts: string[] = [];
+  (app as any).engine = {
+    seenPools: new Set<string>(),
+    takePendingHandoff: () => null,
+    run: async (prompt: string) => {
+      prompts.push(prompt);
+      return { assistantText: "", toolCalls: [], llmCalls: 1, tokens: 5, aborted: false };
+    },
+    dispose: async () => {},
+  };
+
+  try {
+    const now = Date.parse("2026-12-03T10:00:00Z");
+    const poolId = ensureSchedulePool(app.store);
+    const old = appendScheduleEvent(app.store, {
+      id: 7, title: "旧服务检查", content: "检查历史构建结果",
+      kind: "delay", cron: null, delay_minutes: 15, next_at: now - 86_400_000, status: "done",
+      last_fired_at: now - 86_400_000, created_at: now - 90_000_000, updated_at: now - 86_400_000,
+    }, now - 86_400_000);
+    app.store.advanceCursor(poolId, old.seq);
+
+    appendScheduleEvent(app.store, {
+      id: 6, title: "每日进展整理", content: "整理今日进展草稿",
+      kind: "cron", cron: "0 18 * * 1-5", delay_minutes: null, next_at: now, status: "active",
+      last_fired_at: null, created_at: now - 86_400_000, updated_at: now,
+    }, now);
+
+    await app.handleWake({
+      type: "schedule",
+      pools: new Set([poolId]),
+      planFires: [],
+      reasons: ["日程到点 1 条"],
+      enqueuedAt: now,
+    });
+
+    assert.equal(prompts.length, 1);
+    assert.doesNotMatch(prompts[0], /近期上下文/);
+    assert.doesNotMatch(prompts[0], /旧服务检查/);
+    assert.match(prompts[0], /每日进展整理/);
+  } finally {
+    await app.stop?.();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });

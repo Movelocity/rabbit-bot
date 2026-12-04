@@ -61,12 +61,50 @@ export function poolLabel(store: Store, p: Pool): string {
   return `${store.poolAlias(p.pool_id)} ${p.platform}${kind}「${store.poolDisplayTitle(p) || "-"}」`;
 }
 
-export function fmtMsg(store: Store, m: StoredMessage, withSeq = true): string {
+function msgHeader(store: Store, m: StoredMessage): { who: string; tag: string } {
   const display = store.userDisplayName(m.platform, m.sender_id) || m.sender_name;
   const who = m.from_self ? "我" : `${display}(${m.user_id ?? m.sender_id})`;
   // [主人] 是她判断"这句必须接"的依据：群聊里其他人的话可以不接，主人的不行
   const tag = `${m.is_mention_me ? "[@我]" : ""}${!m.from_self && isOwnerId(m.sender_id) ? "[主人]" : ""}`;
+  return { who, tag };
+}
+
+export function fmtMsg(store: Store, m: StoredMessage, withSeq = true): string {
+  const { who, tag } = msgHeader(store, m);
   return `${withSeq ? `#${m.seq} ` : ""}${fmtShort(m.ts)} ${who}${tag}: ${m.text}`;
+}
+
+function canMergeSameMsg(a: StoredMessage, b: StoredMessage): boolean {
+  if (a.pool_id !== b.pool_id) return false;
+  if (a.media_type !== "text" || b.media_type !== "text" || a.attachment || b.attachment) return false;
+  if (Boolean(a.from_self) !== Boolean(b.from_self)) return false;
+  if (!a.from_self && (a.user_id ?? a.sender_id) !== (b.user_id ?? b.sender_id)) return false;
+  if (Boolean(a.is_mention_me) !== Boolean(b.is_mention_me)) return false;
+  return a.text === b.text;
+}
+
+/** 同一池内连续相邻的完全相同文本消息折叠成一条 (×n)，避免刷屏或周期事件撑爆/污染上下文。 */
+export function fmtMessages(store: Store, msgs: StoredMessage[], withSeq = true): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < msgs.length;) {
+    let j = i + 1;
+    while (j < msgs.length && canMergeSameMsg(msgs[i], msgs[j])) j++;
+    const count = j - i;
+    if (count === 1) {
+      out.push(fmtMsg(store, msgs[i], withSeq));
+    } else {
+      const first = msgs[i];
+      const last = msgs[j - 1];
+      const { who, tag } = msgHeader(store, first);
+      const seqPart = withSeq ? `#${first.seq}~#${last.seq} ` : "";
+      const t0 = fmtShort(first.ts);
+      const t1 = fmtShort(last.ts);
+      const timePart = t0 === t1 ? t0 : `${t0}~${t1}`;
+      out.push(`${seqPart}${timePart} ${who}${tag} (×${count}): ${first.text}`);
+    }
+    i = j;
+  }
+  return out;
 }
 
 /** 按池分组格式化 */
@@ -77,7 +115,7 @@ export function fmtGrouped(store: Store, msgs: StoredMessage[]): string {
   for (const [pid, ms] of by) {
     const p = store.getPool(pid);
     out.push(`[${p ? poolLabel(store, p) : pid}]`);
-    for (const m of ms) out.push(fmtMsg(store, m));
+    out.push(...fmtMessages(store, ms, true));
   }
   return out.join("\n");
 }
@@ -101,8 +139,9 @@ export function wakePrompt(store: Store, x: WakePromptInput): string {
   const blocks: string[] = [];
   for (const [pid, ctx] of x.context) {
     if (!ctx.length) continue;
-    const pool = store.getPool(pid)!;
-    blocks.push(`近期上下文 [${poolLabel(store, pool)}]：\n` + ctx.map((m) => fmtMsg(store, m, false)).join("\n"));
+    const pool = store.getPool(pid);
+    if (!pool || pool.kind === "schedule") continue;
+    blocks.push(`近期上下文 [${poolLabel(store, pool)}]：\n` + fmtMessages(store, ctx, false).join("\n"));
   }
   // 长期记忆不整段注入：只给最近 5 条索引，细节让她自己 search / trace。
   // 只对真人聊天池注入；任务池和日程池没有长期记忆，注入了只会添噪。

@@ -1204,7 +1204,9 @@ export class App {
     const involved = new Set<string>(unread.map((m) => m.pool_id));
     const context = new Map<string, StoredMessage[]>();
     for (const pid of involved) {
-      if (!this.store.getPool(pid)) continue;
+      const pool = this.store.getPool(pid);
+      // 日程池是所有定时事件共用的常驻流水池，历史已读日程（尤其是一次性旧任务）不补近期上下文，防污染
+      if (!pool || pool.kind === "schedule") continue;
       if (!this.engine.seenPools.has(pid)) {
         const firstUnread = unread.find((m) => m.pool_id === pid)?.seq ?? Number.MAX_SAFE_INTEGER;
         context.set(pid, this.store.recentMessages(pid, cfg.context.recentContextMessages, firstUnread - 1));
