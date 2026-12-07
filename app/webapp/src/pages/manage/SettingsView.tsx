@@ -10,6 +10,8 @@ import type {
   SchedulerStatus,
   SendReviewSettings,
   SendReviewSettingsResponse,
+  UfaMode,
+  UfaModeResponse,
   WatchdogSettings,
 } from "../../lib/types.ts";
 import { Badge, Button, CardTitle, Input, Select } from "../../components/ui.tsx";
@@ -119,7 +121,8 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
-  const [ufaPaused, setUfaPaused] = useState(false);
+  const [ufaMode, setUfaMode] = useState<UfaMode>("antigravity");
+  const [ufaInfo, setUfaInfo] = useState<UfaModeResponse | null>(null);
   const [ufaStatus, setUfaStatus] = useState<Note>({ text: "" });
   const [ufaSaving, setUfaSaving] = useState(false);
 
@@ -159,8 +162,9 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [st, s, m, w, sr, ls, cl] = await Promise.all([
+      const [st, ufa, s, m, w, sr, ls, cl] = await Promise.all([
         request<SchedulerStatus>("/v1/scheduler/status"),
+        request<UfaModeResponse>("/v1/ufa/mode").catch(() => null),
         request<SchedulerSettings>("/v1/scheduler"),
         request<MemoryReviewSettings>("/v1/memory-review"),
         request<WatchdogSettings>("/v1/watchdog"),
@@ -168,7 +172,12 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
         request<LimitStatus>("/v1/limits"),
         request<ContextLimitSettings>("/v1/context-limit"),
       ]);
-      setUfaPaused(!!st.paused);
+      if (ufa) {
+        setUfaInfo(ufa);
+        setUfaMode(ufa.mode);
+      } else {
+        setUfaMode(st.paused ? "paused" : (st.ufa_adapter ?? "antigravity"));
+      }
       apply(s);
       setMemoryReview(m);
       setWatchdog(w);
@@ -340,12 +349,20 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
     setUfaSaving(true);
     setUfaStatus({ text: "" });
     try {
-      const saved = await request<{ paused: boolean }>("/v1/scheduler/paused", {
+      const saved = await request<UfaModeResponse>("/v1/ufa/mode", {
         method: "PUT",
-        body: { paused: ufaPaused },
+        body: { mode: ufaMode },
       });
-      setUfaPaused(!!saved.paused);
-      setUfaStatus({ text: saved.paused ? "已切至仅入池" : "已开启自动唤醒" });
+      setUfaInfo(saved);
+      setUfaMode(saved.mode);
+      setUfaStatus({
+        text:
+          saved.mode === "paused"
+            ? "已切至仅入池"
+            : saved.mode === "antigravity"
+              ? `已启用 Antigravity (${saved.model})`
+              : `已启用 Pi (${saved.model})`,
+      });
       window.dispatchEvent(new Event("rabbit-bot:scheduler-changed"));
     } catch (e) {
       setUfaStatus({ text: `保存失败：${friendlyError(e)}`, error: true });
@@ -378,30 +395,40 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
             <span
               className={cx(
                 "size-[8px] flex-none rounded-full",
-                ufaPaused ? "bg-amber" : "bg-ok",
+                ufaMode === "paused" ? "bg-amber" : "bg-ok",
               )}
             />
-            <CardTitle className="text-[13.5px] leading-snug">内置 UFA 在线开关</CardTitle>
-            <Badge variant={ufaPaused ? "warn" : "done"}>
-              {ufaPaused ? "仅入池" : "自动唤醒"}
+            <CardTitle className="text-[13.5px] leading-snug">UFA 唤醒与适配模式</CardTitle>
+            <Badge variant={ufaMode === "paused" ? "warn" : "done"}>
+              {ufaMode === "paused"
+                ? "仅入池"
+                : ufaMode === "antigravity"
+                  ? "Antigravity 自动唤醒"
+                  : "Pi 自动唤醒"}
             </Badge>
+            {ufaInfo ? (
+              <Badge variant="info">
+                {ufaInfo.provider} / {ufaInfo.model}
+              </Badge>
+            ) : null}
           </div>
           <p className="mt-0.5 text-[11.5px] leading-[1.45] text-muted">
-            关闭后消息与任务池事件照常入库，但内置调度器、看门狗与记忆梳理不再自动唤醒模型（适合交由外部定时 UFA 接管）。
+            可在线切换由本机 <code className="font-mono">agy -p</code> 无头适配唤醒、内置 Pi 引擎唤醒，或关闭自动唤醒仅收发入池；具体模型可在「对话模型」中细分选择。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-[520px]:w-full">
           <InlineNote note={ufaStatus} />
-          <div className="w-[228px] max-[520px]:flex-1">
+          <div className="w-[268px] max-[520px]:flex-1">
             <Select
               compact
-              value={ufaPaused ? "off" : "on"}
-              onValueChange={(value) => setUfaPaused(value === "off")}
+              value={ufaMode}
+              onValueChange={(value) => setUfaMode(value as UfaMode)}
               options={[
-                { value: "on", label: "开启（内置自动唤醒）" },
-                { value: "off", label: "关闭（仅收发入池，外部接管）" },
+                { value: "antigravity", label: "Antigravity 适配（agy 自动唤醒）" },
+                { value: "pi", label: "Pi 内置引擎（API 自动唤醒）" },
+                { value: "paused", label: "关闭自动唤醒（仅收发入池）" },
               ]}
-              ariaLabel="内置 UFA 在线开关"
+              ariaLabel="UFA 唤醒与适配模式"
             />
           </div>
           <Button

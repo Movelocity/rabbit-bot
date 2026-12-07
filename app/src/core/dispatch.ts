@@ -39,6 +39,7 @@ import {
 } from "./runner-state.ts";
 import { loadBusinessMap, renderTaskContext, renderTaskContextFromDir, type BusinessMap } from "../ops/business-map.ts";
 import { normalizeExecutor, type Executor } from "./executor.ts";
+import { DEFAULT_AGY_WORKER_MODEL, normalizeAgyModelId, resolveAgyBin } from "../ops/agy.ts";
 import { formatEta } from "./eta.ts";
 import { formatRunnerDigest, readRunnerDigest } from "./runner-tail.ts";
 import { appendTaskAudit, buildAuditLine } from "./task-audit.ts";
@@ -443,6 +444,9 @@ function pickSessionId(value: unknown): string | null {
   const candidates = [
     o.sessionID, o.session_id, o.sessionId,
     o.thread_id, o.threadId,
+    o.conversation_id, o.conversationId,
+    o.step_update?.conversation_id,
+    o.result?.conversation_id,
     o.part?.sessionID, o.part?.session_id,
     o.session?.id,
   ];
@@ -618,23 +622,35 @@ function recordRunnerExit(
   if (!pid) return false;
   const dataDir = opts.dataDir ?? DEFAULT_DATA_DIR;
   const now = opts.now ?? Date.now();
-  // 不限定 status=running：任务可能已经 complete，但执行器进程还在收尾，退出时仍要清 pid、落用量
+  // 不限定 status=running：任务可能已经 complete，但执行器进程还在收尾，退出时仍要清 pid、落用量；
+  // 已处于终态的任务不刷新 updated_at，避免晚到的退出清理击穿 task_relay_cursor 导致重复转述。
   const claimed = store.db.prepare(
-    "UPDATE tasks SET runner_pid=NULL, runner_started_at=NULL, stage=CASE WHEN status='running' THEN 'exited' ELSE stage END, updated_at=? WHERE id=? AND runner_pid=?",
+    `UPDATE tasks SET runner_pid=NULL, runner_started_at=NULL,
+     stage=CASE WHEN status='running' THEN 'exited' ELSE stage END,
+     updated_at=CASE WHEN status='running' THEN ? ELSE updated_at END
+     WHERE id=? AND runner_pid=?`,
   ).run(now, task.id, pid);
   if (Number(claimed.changes) === 0) return false;
+  const afterClaim = getTask(store, task.id);
+  const unexpectedExit = afterClaim?.status === "running";
   const state = readRunnerState(dataDir, task.id);
   const own = state && state.pid === pid ? state : null;
   const startedAt = own?.started_at || task.runner_started_at || task.claimed_at;
   const ms = own && Number.isFinite(own.ms) ? Number(own.ms) : startedAt ? Math.max(0, now - startedAt) : 0;
   const secs = (ms / 1000).toFixed(1);
+  // 任务仍在 running 却进程退出 = 半途异常退出，算未读并唤醒 UFA 自愈续跑；
+  // 任务已 complete/fail/cancel 后的收尾退出只留痕，不唤醒 UFA。
   appendTaskEvent(store, task.id, {
     text: `第 ${task.attempt || 1} 次尝试：执行器进程已退出：${exitDescription(own, opts.via)}（pid=${pid}，session=${task.session_id || "（未捕获）"}，${secs}s）`,
     sender: "dispatcher",
     senderName: "调度器",
+    internal: !unexpectedExit,
+    notify: unexpectedExit,
   });
-  // 进程已经没了，runner.jsonl 是完整的：顺手把用量落库
-  updateTask(store, task.id, taskUsagePatch(parseRunnerUsage(runnerLogPath(dataDir, task.id))));
+  // 进程已经没了，runner.jsonl 是完整的：顺手把用量落库（终态任务不碰 updated_at）
+  updateTask(store, task.id, taskUsagePatch(parseRunnerUsage(runnerLogPath(dataDir, task.id))), {
+    touchUpdatedAt: unexpectedExit,
+  });
   if (own && own.status === "running") {
     patchRunnerState(dataDir, task.id, { status: "lost", exited_at: now });
   }
@@ -745,6 +761,8 @@ export function sweepDeadRunners(
         text: `已接回执行器进程（pid=${pid}，session=${session || "（未捕获）"}），不再重启`,
         sender: "dispatcher",
         senderName: "调度器",
+        internal: true,
+        notify: false,
       });
       attached.push(task.id);
       continue;
@@ -788,10 +806,11 @@ export interface LongRunningSweepResult {
  */
 export function sweepLongRunningTasks(
   store: Store,
-  opts: { now?: number; thresholdMs?: number } = {},
+  opts: { now?: number; thresholdMs?: number; dataDir?: string; activeSilenceMs?: number } = {},
 ): LongRunningSweepResult {
   const defaultThresholdMs = opts.thresholdMs ?? 10 * 60_000;
   const now = opts.now ?? Date.now();
+  const activeSilenceMs = opts.activeSilenceMs ?? 2 * 60_000;
   if (!(defaultThresholdMs > 0)) return { checked: 0, warned: [] };
   const running = store.db.prepare(
     "SELECT * FROM tasks WHERE status='running' AND runner_pid IS NOT NULL ORDER BY id ASC",
@@ -802,9 +821,23 @@ export function sweepLongRunningTasks(
     const threshold = etaMs > 0 ? etaMs : defaultThresholdMs;
     if (!(threshold > 0)) continue;
     const startedAt = task.runner_started_at ?? task.start_at;
-    if (now - startedAt < threshold) continue;
+    const elapsed = now - startedAt;
+    if (elapsed < threshold) continue;
     // 同一轮已经因为静默自动上报过，就不再重复发长任务提醒
     if (task.stuck_notified_at && task.stuck_notified_at >= startedAt) continue;
+    // 执行器最近仍在持续输出事件且总时长未达 2 倍阈值时先不打扰，避免收尾跑单测时假阳性唤醒；
+    // 超过 2 倍阈值即便还在输出也提醒一次，防止工具死循环无限静默。
+    if (opts.dataDir && activeSilenceMs > 0 && elapsed < threshold * 2) {
+      const digest = readRunnerDigest(task, opts.dataDir, { now, alive: true });
+      if (
+        digest.lastEventAt !== null &&
+        digest.lastEventAt >= startedAt &&
+        now >= digest.lastEventAt &&
+        now - digest.lastEventAt < activeSilenceMs
+      ) {
+        continue;
+      }
+    }
     const claimed = store.db.prepare(
       "UPDATE tasks SET long_run_notified_at=?, updated_at=? WHERE id=? AND long_run_notified_at IS NULL AND status='running'",
     ).run(now, now, task.id);
@@ -1028,6 +1061,22 @@ function executorArgs(
 ): string[] {
   const executor = normalizeExecutor(task.executor);
   const model = String(task.model ?? "").trim();
+  if (executor === "agy") {
+    const agyModel = normalizeAgyModelId(model || DEFAULT_AGY_WORKER_MODEL, "high");
+    // 注意：不能传 --add-dir <runtimeDir>。agy 会将多工作区按路径字典序排列并取首项作为
+    // run_command 的固定工作目录（例如 ~/.config/... 会抢在 ~/projects/... 前面），导致 pwd -P 偏离 work_dir。
+    // 跨目录读写 runtime 下任务单/outputs/handoffs 已由 allowNonWorkspaceAccess + skip-permissions 放行。
+    const args = [
+      "-p", prompt,
+      "--model", agyModel,
+      "--output-format", "stream-json",
+      "--dangerously-skip-permissions",
+      "--disable-slash-commands",
+      "--settings", JSON.stringify({ allowNonWorkspaceAccess: true, toolPermission: "always-proceed" }),
+    ];
+    if (resume) args.push("--conversation", task.session_id);
+    return args;
+  }
   if (executor === "codex") {
     // codex exec 是非交互入口；--json 输出 JSONL（首条 thread.started 带 thread_id），
     // 工作目录用 -C 显式指定，--skip-git-repo-check 允许在非 git 目录里跑。
@@ -1044,6 +1093,8 @@ function executorArgs(
     // claude -p 是打印模式；stream-json 逐行输出，system init 带 session_id，
     // result 带 usage / total_cost_usd。CLI 用宿主机全局安装的 claude（或 CLAUDE_BIN 指定）。
     // 无审批执行，并禁掉交互式提问工具，避免跑任务时等人回答。
+    // 注意：--disallowedTools <tools...> 是变长参数，--resume [value] 是可选值参数，
+    // 末尾必须用 "--" 把位置参数 prompt 隔开，否则未指定 --model 时 prompt 会被吞进 --disallowedTools。
     const args = [
       "-p",
       "--output-format", "stream-json",
@@ -1053,7 +1104,7 @@ function executorArgs(
     ];
     if (model) args.push("--model", model);
     if (resume) args.push("--resume", task.session_id);
-    args.push(prompt);
+    args.push("--", prompt);
     return args;
   }
 
@@ -1096,9 +1147,10 @@ async function launch(store: Store, task: Task, opts: LaunchOptions): Promise<La
     ? [`继续任务，先读 ${docPath}`, instruction ? `本次补充要求：\n${instruction}` : ""].filter(Boolean).join("\n\n")
     : `读 ${docPath} 并执行`;
   const executor: Executor = normalizeExecutor(fresh.executor);
-  const baseBin = executor === "codex" ? CODEX_BIN
-    : executor === "claude" ? CLAUDE_BIN
-      : executor === "mimo" ? MIMO_BIN : "opencode";
+  const baseBin = executor === "agy" ? (process.env.AGY_BIN || resolveAgyBin() || "agy")
+    : executor === "codex" ? CODEX_BIN
+      : executor === "claude" ? CLAUDE_BIN
+        : executor === "mimo" ? MIMO_BIN : "opencode";
   const binPath = resolveExecutable(opts.executorBin ?? baseBin);
   // 测试/显式指定可执行文件时不探测：那可能是任意包装器，跑 --help 会有副作用。
   const args = executorArgs({ ...fresh, doc_path: docPath }, prompt, opts.resume, {
@@ -1223,6 +1275,8 @@ async function launch(store: Store, task: Task, opts: LaunchOptions): Promise<La
       : `第 ${attempt} 次尝试：已启动 ${executor}（session ${sessionId ? "已捕获" : "未捕获"}）`,
     sender: "dispatcher",
     senderName: "调度器",
+    internal: true,
+    notify: false,
   });
 
   // 执行器不在本进程树里，拿不到 exit 事件；挂 1s 探活 watcher，退出后从状态文件取退出码
@@ -1272,9 +1326,10 @@ export async function stopTask(
     while (Date.now() < deadline && isRunnerAlive(pid)) await sleep(100);
     if (isRunnerAlive(pid)) killTree(pid, "SIGKILL");
   }
+  const wasRunningStatus = fresh.status === "running";
   const patch: Parameters<typeof updateTask>[2] = { runner_pid: null, runner_started_at: null };
-  if (fresh.status === "running") patch.status = "pending";
-  updateTask(store, fresh.id, patch);
+  if (wasRunningStatus) patch.status = "pending";
+  updateTask(store, fresh.id, patch, { touchUpdatedAt: wasRunningStatus });
   if (own && own.status === "running") {
     patchRunnerState(dataDir, fresh.id, { status: "stopped", exited_at: opts.now ?? Date.now() });
   }
@@ -1285,13 +1340,15 @@ export async function stopTask(
     if (wasAlive && startedAt) {
       usage.durationMs = usage.exitedMs + Math.max(0, (opts.now ?? Date.now()) - startedAt);
     }
-    updateTask(store, fresh.id, taskUsagePatch(usage));
+    updateTask(store, fresh.id, taskUsagePatch(usage), { touchUpdatedAt: wasRunningStatus });
   }
   const updated = getTask(store, fresh.id)!;
   appendTaskEvent(store, fresh.id, {
     text: wasAlive ? `已停止执行（pid=${pid}）` : pid ? `runner 已退出（pid=${pid}），清理状态` : "没有在跑的进程，只清理 runner 状态",
     sender: "dispatcher",
     senderName: "调度器",
+    internal: true,
+    notify: false,
   });
   return updated;
 }

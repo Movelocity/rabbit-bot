@@ -89,11 +89,16 @@ export function progressTask(store: Store, id: number, input: ProgressTaskInput)
   const note = input.note === undefined ? undefined : String(input.note);
   const updated = updateTask(store, id, { stage, ...(note === undefined ? {} : { note }) });
   const now = input.now ?? Date.now();
+  // 常规进度（working/review 等）只写进任务池留痕，不进未读也不唤醒 UFA；
+  // 只有显式报 blocked 时才作为需要介入的事件唤醒 UFA。
+  const urgentStage = stage.toLowerCase() === "blocked";
   appendTaskEvent(store, id, {
     text: eventText(`阶段 ${stage}`, note?.trim()),
     sender: workerId,
     senderName: workerId,
     ts: now,
+    internal: !urgentStage,
+    notify: urgentStage,
   });
   return updated;
 }

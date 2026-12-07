@@ -198,7 +198,7 @@ export function TaskBoard({
             { value: "", label: "全部执行器" },
             ...(executors.length
               ? executors.map((e) => ({ value: e.name, label: e.available ? e.name : `${e.name}（未安装）` }))
-              : ["opencode", "mimo", "codex", "claude"].map((v) => ({ value: v, label: v }))),
+              : ["opencode", "mimo", "codex", "claude", "agy"].map((v) => ({ value: v, label: v }))),
           ]}
         />
 

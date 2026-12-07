@@ -147,12 +147,18 @@ function inputSummary(tool: string, input: any): string {
   if (!input || typeof input !== "object") return String(input ?? "");
   const t = tool.toLowerCase();
   const pick = (k: string) => typeof input[k] === "string" ? input[k] : "";
-  if (t === "bash" || t === "shell") return pick("command") || pick("cmd");
-  if (t === "read" || t === "write" || t === "edit" || t === "read_file" || t === "write_file" || t === "edit_file") {
-    return pick("filePath") || pick("path");
+  if (t === "bash" || t === "shell" || t === "run_command") return pick("CommandLine") || pick("command") || pick("cmd");
+  if (
+    t === "read" || t === "write" || t === "edit" || t === "read_file" || t === "write_file" || t === "edit_file"
+    || t === "view_file" || t === "write_to_file" || t === "replace_file_content" || t === "multi_replace_file_content"
+  ) {
+    return pick("Path") || pick("TargetFile") || pick("filePath") || pick("path");
   }
-  if (t === "grep" || t === "glob" || t === "find" || t === "ls") {
-    return [pick("pattern"), pick("path")].filter(Boolean).join(" @ ");
+  if (t === "grep" || t === "glob" || t === "find" || t === "ls" || t === "grep_search" || t === "find_by_name") {
+    return [
+      pick("pattern") || pick("Query") || pick("Pattern"),
+      pick("path") || pick("SearchPath") || pick("SearchDirectory"),
+    ].filter(Boolean).join(" @ ");
   }
   if (t === "skill") return pick("name");
   if (t === "terminal") return pick("command");
@@ -199,11 +205,25 @@ function toolEvent(e: any, at: number): RunnerToolSummary | null {
       output: clipLines(String(e.item.aggregated_output ?? e.item.output ?? ""), 160, 3, 3),
     };
   }
+  // agy -p --output-format stream-json 的 step_update(tool)
+  if (e?.event === "step_update" && e.step_update?.step_type === "tool") {
+    const su = e.step_update;
+    const name = String(su.tool_name ?? su.tool_info?.name ?? "tool");
+    const params = su.tool_info?.parameters ?? {};
+    return {
+      at,
+      name,
+      status: String(su.state ?? "").toLowerCase(),
+      input: redactText(inputSummary(name, params), 240),
+      output: clipLines(String(su.tool_info?.output ?? ""), 160, 3, 3),
+    };
+  }
   return null;
 }
 
 interface ParsedRunner {
   lastEventAt: number | null;
+  sawTimelessActivity: boolean;
   lastText: string | null;
   lastTool: RunnerToolSummary | null;
   recent: RunnerRecentEvent[];
@@ -211,10 +231,15 @@ interface ParsedRunner {
 
 function parseRunnerLines(lines: string[], since: number | null): ParsedRunner {
   let lastEventAt: number | null = null;
+  let sawTimelessActivity = false;
   let lastText: string | null = null;
   let lastTool: RunnerToolSummary | null = null;
   const recent: RunnerRecentEvent[] = [];
+  const agyToolSlot = new Map<number, number>();
+  const agyTextBuf = new Map<number, string>();
+  const agyTextSlot = new Map<number, number>();
   const sinceTs = since && since > 0 ? since - 5000 : null;
+  let beforeCurrentRun = false;
 
   for (const line of lines) {
     let e: any;
@@ -224,10 +249,46 @@ function parseRunnerLines(lines: string[], since: number | null): ParsedRunner {
       continue;
     }
     if (!e || typeof e !== "object") continue;
+
+    if (e.type === "ufa-dispatch") {
+      const dispatchAt = num(e.at);
+      if ((e.action === "start" || e.action === "resume") && sinceTs !== null && dispatchAt !== null) {
+        beforeCurrentRun = dispatchAt < sinceTs;
+        if (!beforeCurrentRun) {
+          agyToolSlot.clear();
+          agyTextBuf.clear();
+          agyTextSlot.clear();
+        }
+      }
+      continue; // 调度器自己的标记，不算执行器活动
+    }
+    if (beforeCurrentRun) continue;
+
     const at = eventTs(e);
     if (sinceTs !== null && at !== null && at < sinceTs) continue;
 
-    if (e.type === "ufa-dispatch") continue; // 调度器自己的标记，不算执行器活动
+    // agy 流式文本：同一 step_index 的 text_delta 拼成一条助手消息，避免按词刷满 recent
+    if (e.event === "step_update" && e.step_update?.step_type === "agent_response") {
+      sawTimelessActivity = true;
+      const su = e.step_update;
+      const stepIdx = Number(su.step_index ?? -1);
+      if (typeof su.text_delta === "string" && su.text_delta) {
+        const merged = (agyTextBuf.get(stepIdx) ?? "") + su.text_delta;
+        agyTextBuf.set(stepIdx, merged);
+        const clean = redactText(merged, 600);
+        if (clean.trim()) {
+          lastText = clean;
+          const item: RunnerRecentEvent = { at: at ?? 0, kind: "text", text: `助手：${clipLines(clean, 240, 2, 0)}` };
+          const slot = agyTextSlot.get(stepIdx);
+          if (slot !== undefined) recent[slot] = item;
+          else {
+            agyTextSlot.set(stepIdx, recent.length);
+            recent.push(item);
+          }
+        }
+      }
+      continue;
+    }
 
     let text = "";
     if (e.type === "text" && typeof e.part?.text === "string") {
@@ -237,6 +298,9 @@ function parseRunnerLines(lines: string[], since: number | null): ParsedRunner {
       text = blocks.join("\n");
     } else if (e.type === "result" && typeof e.result === "string") {
       text = e.result;
+    } else if (e.event === "result" && typeof e.result?.response === "string") {
+      sawTimelessActivity = true;
+      if (!lastText) text = e.result.response;
     } else if (e.type === "item.completed" && e?.item?.type === "agent_message") {
       text = String(e.item.text ?? e.item.message ?? "");
     }
@@ -245,31 +309,49 @@ function parseRunnerLines(lines: string[], since: number | null): ParsedRunner {
       const clean = redactText(text, 600);
       const when = at ?? 0;
       if (at !== null) lastEventAt = lastEventAt === null ? at : Math.max(lastEventAt, at);
+      else sawTimelessActivity = true;
       lastText = clean;
       recent.push({ at: when, kind: "text", text: `助手：${clipLines(clean, 240, 2, 0)}` });
     }
 
     const tool = toolEvent(e, at ?? 0);
-    if (tool && (at !== null || tool.at > 0)) {
-      const when = at ?? tool.at;
-      lastEventAt = lastEventAt === null ? when : Math.max(lastEventAt, when);
-      lastTool = tool;
-      recent.push({
-        at: when,
-        kind: "tool",
-        text: `工具 ${tool.name}${tool.status ? `（${tool.status}）` : ""}：${tool.input || "（无参数）"}`,
-      });
-      continue;
+    if (tool) {
+      const isAgyStep = e.event === "step_update" && e.step_update?.step_type === "tool";
+      if (at !== null || tool.at > 0 || isAgyStep) {
+        const when = at ?? tool.at;
+        if (when > 0) lastEventAt = lastEventAt === null ? when : Math.max(lastEventAt, when);
+        else sawTimelessActivity = true;
+        lastTool = tool;
+        const item: RunnerRecentEvent = {
+          at: when,
+          kind: "tool",
+          text: `工具 ${tool.name}${tool.status ? `（${tool.status}）` : ""}：${tool.input || "（无参数）"}`,
+        };
+        if (isAgyStep) {
+          const stepIdx = Number(e.step_update?.step_index ?? -1);
+          const slot = agyToolSlot.get(stepIdx);
+          if (slot !== undefined) recent[slot] = item;
+          else {
+            agyToolSlot.set(stepIdx, recent.length);
+            recent.push(item);
+          }
+        } else {
+          recent.push(item);
+        }
+        continue;
+      }
     }
 
     // step_start / step_finish / thread.started / system / turn.completed 等：只推进活动时间
     if (!text.trim() && at !== null && e.type !== "turn.completed") {
       lastEventAt = lastEventAt === null ? at : Math.max(lastEventAt, at);
+    } else if (e.event === "init") {
+      sawTimelessActivity = true;
     }
   }
 
   recent.sort((a, b) => a.at - b.at);
-  return { lastEventAt, lastText, lastTool, recent };
+  return { lastEventAt, sawTimelessActivity, lastText, lastTool, recent };
 }
 
 /** 读一条任务的 runner 日志并生成摘要。日志不存在时返回空摘要，不抛错。 */
@@ -279,9 +361,17 @@ export function readRunnerDigest(
   opts: RunnerDigestOptions = {},
 ): RunnerDigest {
   const now = opts.now ?? Date.now();
-  const lines = tailRunnerLines(runnerLogPath(dataDir, task.id), opts.tailBytes ?? RUNNER_TAIL_BYTES);
-  const parsed = parseRunnerLines(lines, opts.since ?? task.runner_started_at ?? null);
-  const lastEventAt = parsed.lastEventAt;
+  const file = runnerLogPath(dataDir, task.id);
+  const lines = tailRunnerLines(file, opts.tailBytes ?? RUNNER_TAIL_BYTES);
+  const since = opts.since ?? task.runner_started_at ?? null;
+  const parsed = parseRunnerLines(lines, since);
+  let lastEventAt = parsed.lastEventAt;
+  if (lastEventAt === null && parsed.sawTimelessActivity) {
+    try {
+      const mtime = Math.floor(fs.statSync(file).mtimeMs);
+      if (!since || mtime >= since - 5000) lastEventAt = mtime;
+    } catch { /* ignore */ }
+  }
   const baseline = lastEventAt ?? task.runner_started_at ?? null;
   const silentMs = baseline ? Math.max(0, now - baseline) : 0;
   const stuckMs = opts.stuckMs ?? 5 * 60_000;

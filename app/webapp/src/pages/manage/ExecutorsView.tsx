@@ -94,6 +94,11 @@ export function ExecutorsView({ reloadSignal }: { reloadSignal: number }) {
                 {current === executor.name && <Badge variant="info">当前默认</Badge>}
               </div>
               <p className="mt-3 break-all text-xs text-muted">{executor.version || (executor.available ? "未返回版本信息" : "未安装或探测失败")}</p>
+              {executor.name === "agy" && (
+                <p className="mt-1.5 text-xs text-accent-ink">
+                  默认任务模型：<code className="font-mono">gemini-4-hydrogen-high</code>（建单指定 model 时覆盖）
+                </p>
+              )}
               <p className="mt-2 break-all font-mono text-xs text-muted">{executor.bin}</p>
               {!executor.available && executor.error && <p className="mt-2 break-all text-xs text-bad">{executor.error}</p>}
             </label>

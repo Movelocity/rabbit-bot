@@ -16,6 +16,10 @@ import { applyCommunityLoopGuardEnv, builtinLoopGuardExtension, callKey, communi
 import { handoffPrompt } from "./prompt.ts";
 import { costUsd, splitUsage } from "../core/pricing.ts";
 import { runtimeDir } from "../core/runtime.ts";
+import { AgyEngine } from "./agy-engine.ts";
+import {
+  ANTIGRAVITY_PROVIDER, agyModelLabel, isAntigravityProvider, normalizeAgyModelId, resolveAgyBin,
+} from "../ops/agy.ts";
 
 export interface ToolLog { name: string; args: unknown; result: string; isError: boolean; ok?: boolean }
 export interface RunResult {
@@ -483,19 +487,152 @@ export class PiEngine implements AgentEngine {
   async dispose() { this.session?.dispose(); this.session = null; }
 }
 
-/** 解析模型：真实 provider 需对应环境变量里的 API key（pi 自己读取）。
+export class SwitchableEngine implements AgentEngine {
+  private pi: PiEngine | null = null;
+  private agy: AgyEngine | null = null;
+  private mode: "pi" | "antigravity";
+
+  constructor(private d: PiEngineDeps & { agyBin?: string }) {
+    this.mode = isAntigravityProvider(d.model.provider) ? "antigravity" : "pi";
+    if (this.mode === "antigravity") this.ensureAgy();
+    else this.ensurePi();
+  }
+
+  private ensurePi(): PiEngine {
+    if (!this.pi) this.pi = new PiEngine(this.d);
+    return this.pi;
+  }
+
+  private ensureAgy(): AgyEngine {
+    if (!this.agy) {
+      this.agy = new AgyEngine({
+        cfg: this.d.cfg,
+        store: this.d.store,
+        log: this.d.log,
+        tools: this.d.tools,
+        systemPrompt: this.d.systemPrompt,
+        model: this.d.model,
+        inMemorySessions: this.d.inMemorySessions,
+        agyBin: this.d.agyBin,
+        onUsage: this.d.onUsage,
+      });
+    }
+    return this.agy;
+  }
+
+  private current(): AgentEngine {
+    return this.mode === "antigravity" ? this.ensureAgy() : this.ensurePi();
+  }
+
+  get activeAdapter(): "pi" | "antigravity" {
+    return this.mode;
+  }
+
+  get loopGuard() {
+    return this.mode === "pi" ? this.ensurePi().loopGuard : "builtin";
+  }
+
+  get seenPools(): Set<string> {
+    return this.current().seenPools;
+  }
+
+  takePendingHandoff(): string | null {
+    return this.current().takePendingHandoff();
+  }
+
+  commitPendingHandoff(): void {
+    this.current().commitPendingHandoff();
+  }
+
+  restorePendingHandoff(): void {
+    this.current().restorePendingHandoff();
+  }
+
+  run(prompt: string, limits: RunLimits, images?: ImagePart[]): Promise<RunResult> {
+    return this.current().run(prompt, limits, images);
+  }
+
+  review(prompt: string, limits: RunLimits, tools: ToolDefinition[], systemPrompt: string): Promise<RunResult> {
+    return this.current().review(prompt, limits, tools, systemPrompt);
+  }
+
+  switchModel(model: Model<any>, modelRuntime: ModelRuntime): void {
+    const nextMode: "pi" | "antigravity" = isAntigravityProvider(model.provider) ? "antigravity" : "pi";
+    this.d.model = model;
+    this.d.modelRuntime = modelRuntime;
+    if (nextMode !== this.mode) {
+      if (this.mode === "pi" && this.pi) {
+        void this.pi.dispose();
+        this.pi.seenPools.clear();
+      }
+      if (this.mode === "antigravity" && this.agy) {
+        this.agy.resetSession();
+      }
+      this.mode = nextMode;
+      if (nextMode === "antigravity") {
+        const agy = this.ensureAgy();
+        agy.syncPendingHandoffFromStore();
+        agy.switchModel(model, modelRuntime);
+      } else {
+        const pi = this.ensurePi();
+        pi.switchModel(model, modelRuntime);
+      }
+      this.d.log.info(`UFA 适配引擎已切换为 ${nextMode}（${model.provider}/${model.id}）`);
+      return;
+    }
+    this.current().switchModel(model, modelRuntime);
+  }
+
+  async dispose(): Promise<void> {
+    await Promise.all([
+      this.pi ? this.pi.dispose() : Promise.resolve(),
+      this.agy ? this.agy.dispose() : Promise.resolve(),
+    ]);
+  }
+}
+
+export function createAgyModelDescriptor(rawModelId: string, thinkingLevel?: string): Model<any> {
+  const id = normalizeAgyModelId(rawModelId, thinkingLevel);
+  return {
+    id,
+    name: agyModelLabel(id),
+    api: "agy-cli",
+    provider: ANTIGRAVITY_PROVIDER,
+    baseUrl: "agy://local",
+    reasoning: true,
+    input: ["text", "image"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 1_048_576,
+    maxTokens: 65_536,
+  } as unknown as Model<any>;
+}
+
+/** 解析模型：真实 provider 需对应环境变量里的 API key（pi 自己读取）；antigravity 校验本机 agy CLI。
  *
  * 模型自带的 maxTokens 有的等于整个上下文（gemini-4-argon 943k，3.8-flash 65k）。
  * OpenRouter 按「输入 token + max_tokens」预扣余额，一个聊天请求就能报
  * 402 requires more credits。pi 每次请求前还会从 runtime 重新取模型，改内存里的对象没用——
  * 得把覆盖写进 models.json（pi 的磁盘配置），maxTokens 压到对话够用的量，context 和价格照抄目录。
  */
-export async function resolveModel(cfg: Config): Promise<{ model: Model<any>; modelRuntime: ModelRuntime }> {
+export async function resolveModel(
+  cfg: Config,
+  opts: { agyBin?: string } = {},
+): Promise<{ model: Model<any>; modelRuntime: ModelRuntime }> {
   const piDir = path.join(cfg.dataDir, "pi-agent");
   fs.mkdirSync(piDir, { recursive: true });
   const authPath = path.join(piDir, "auth.json");
   const modelsPath = path.join(piDir, "models.json");
   const cap = cfg.llm.maxTokens ?? 16384;
+
+  if (isAntigravityProvider(cfg.llm.provider)) {
+    const bin = resolveAgyBin(opts.agyBin);
+    if (!bin) {
+      throw new Error("未找到 agy CLI：请先安装 Antigravity CLI 或设置环境变量 AGY_BIN");
+    }
+    const modelRuntime = await ModelRuntime.create({ authPath, modelsPath });
+    const model = createAgyModelDescriptor(cfg.llm.model, cfg.llm.thinkingLevel);
+    return { model, modelRuntime };
+  }
 
   // 先不带覆盖读一次内置目录，拿到原厂条目（context/cost/compat 都在里面）
   const pristine = await ModelRuntime.create({ authPath, modelsPath: path.join(piDir, "__builtin__.json") });

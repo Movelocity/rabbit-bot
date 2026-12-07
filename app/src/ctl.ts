@@ -12,13 +12,26 @@ async function main() {
   const [cmd = "status", ...args] = process.argv.slice(2);
   const cfg = loadConfig();
   if (cmd === "models") {
+    const { listAgyModels, probeAgy } = await import("./ops/agy.ts");
+    const agy = await probeAgy();
+    if (agy.available && (!args[0] || args[0] === "antigravity")) {
+      const agyList = await listAgyModels();
+      const ids = agyList.map((m) => m.model);
+      console.log(`antigravity [agy ${agy.version}] (${ids.length}): ${args[0] ? ids.join(", ") : ids.slice(0, 6).join(", ") + (ids.length > 6 ? " …" : "")}`);
+    }
     const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
     const rt = await ModelRuntime.create({ authPath: path.join(cfg.dataDir, "pi-agent/auth.json"), modelsPath: path.join(cfg.dataDir, "pi-agent/models.json") });
     const by = new Map<string, string[]>();
-    for (const m of rt.getModels(args[0])) (by.get(m.provider) ?? by.set(m.provider, []).get(m.provider)!).push(m.id);
+    for (const m of rt.getModels(args[0] === "antigravity" ? "__none__" : args[0])) {
+      (by.get(m.provider) ?? by.set(m.provider, []).get(m.provider)!).push(m.id);
+    }
     for (const [p, ids] of by) console.log(`${p} (${ids.length}): ${args[0] ? ids.join(", ") : ids.slice(0, 6).join(", ") + (ids.length > 6 ? " …" : "")}`);
     const avail = await rt.getAvailable();
-    console.log(`\n当前有凭据可用的 provider：${[...new Set(avail.map((m) => m.provider))].join(", ") || "（无）"}`);
+    const providers = [
+      ...(agy.available ? ["antigravity"] : []),
+      ...new Set(avail.map((m) => m.provider)),
+    ];
+    console.log(`\n当前有凭据可用的 provider：${providers.join(", ") || "（无）"}`);
     return;
   }
   const store = new Store(path.join(cfg.dataDir, "rabbit-bot.db"));

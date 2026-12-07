@@ -1,10 +1,14 @@
 /** 长任务提醒：running 超过 10 分钟在任务池写一次普通事件，算未读、会唤醒、不重复。 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { Store } from "../src/core/db.ts";
 import { createTask, updateTask } from "../src/core/tasks.ts";
 import { listTaskEvents, setTaskEventNotifier } from "../src/core/task-events.ts";
 import { sweepLongRunningTasks } from "../src/core/dispatch.ts";
+import { runnerLogPath } from "../src/core/task-usage.ts";
 
 const NOW = Date.parse("2026-11-11T03:00:00Z");
 
@@ -91,4 +95,33 @@ test("thresholdMs=0 关闭提醒", () => {
   const { store } = setup(NOW - 60 * 60_000);
   const r = sweepLongRunningTasks(store, { now: NOW, thresholdMs: 0 });
   assert.deepEqual(r.warned, []);
+});
+
+test("执行器近期仍有活跃日志输出时不误报；静默超时或达到 2 倍阈值仍提醒", () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "rb-long-task-"));
+  const { store, task } = setup(NOW - 10 * 60_000);
+  const logFile = runnerLogPath(dataDir, task.id);
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  fs.writeFileSync(
+    logFile,
+    `${JSON.stringify({ type: "tool_use", timestamp: NOW - 5_000, part: { tool: "bash", state: { status: "completed", input: { command: "npm test" } } } })}\n`,
+    "utf8",
+  );
+  try {
+    // 刚满 10 分钟但 5 秒前还在跑测试：不打扰 UFA
+    const r1 = sweepLongRunningTasks(store, { now: NOW, thresholdMs: 10 * 60_000, dataDir });
+    assert.deepEqual(r1.warned, []);
+
+    // 持续输出达到 2 倍阈值（20 分钟）：兜底提醒，防工具死循环
+    fs.appendFileSync(
+      logFile,
+      `${JSON.stringify({ type: "tool_use", timestamp: NOW + 10 * 60_000 - 2_000, part: { tool: "bash", state: { status: "completed", input: { command: "npm test" } } } })}\n`,
+      "utf8",
+    );
+    const r2 = sweepLongRunningTasks(store, { now: NOW + 10 * 60_000, thresholdMs: 10 * 60_000, dataDir });
+    assert.deepEqual(r2.warned, [task.id]);
+  } finally {
+    store.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });

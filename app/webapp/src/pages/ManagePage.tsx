@@ -33,7 +33,7 @@ const HINTS: Record<ManageView, string> = {
   "task-stats": "已完成任务的耗时、token 与费用。",
   "llm-logs": "按会话看实际请求 / 响应；长正文先折叠。",
   bots: "已接入的 IM 机器人；点条目查看连接健康、入站计数、漏收核对与凭据。",
-  models: "配置多个备用模型；手动切换后下一轮唤醒用新模型重建会话。",
+  models: "切换 UFA 适配引擎（Antigravity CLI / Pi 内置引擎）与主备模型；切换后下一轮唤醒用新引擎或新模型重建会话。",
   persona: "人设与提示词；保存后下一轮生效。",
   users: "别名优先于通讯录名字；保存后回填。任务 CLI 用户已隐藏。",
   schedules: "cron 重复 / N 分钟后一次；到点写入日程池。",

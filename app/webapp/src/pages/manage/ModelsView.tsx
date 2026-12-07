@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useApi } from "../../lib/api-context.tsx";
+import { cx } from "../../lib/cx.ts";
 import { friendlyError } from "../../lib/format.ts";
-import type { ModelChoice, ModelSettings, ModelSettingsResponse } from "../../lib/types.ts";
+import type {
+  AgyCliStatus,
+  ModelChoice,
+  ModelSettings,
+  ModelSettingsResponse,
+  UfaAdapter,
+} from "../../lib/types.ts";
 import {
   Badge,
   Button,
@@ -20,6 +27,9 @@ import {
 const keyOf = (choice: Pick<ModelChoice, "provider" | "model">) =>
   JSON.stringify([choice.provider, choice.model]);
 
+const adapterOf = (provider?: string): UfaAdapter =>
+  String(provider ?? "").trim().toLowerCase() === "antigravity" ? "antigravity" : "pi";
+
 export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
   const request = useApi();
   const [data, setData] = useState<ModelSettingsResponse | null>(null);
@@ -30,6 +40,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
   const [pick, setPick] = useState("");
   const [saving, setSaving] = useState(false);
   const [switching, setSwitching] = useState("");
+  const [switchingAdapter, setSwitchingAdapter] = useState<UfaAdapter | "">("");
   const [status, setStatus] = useState<{ text: string; error?: boolean }>({ text: "" });
 
   const load = useCallback(async () => {
@@ -53,11 +64,18 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
     void load();
   }, [reloadSignal, load]);
 
-  const merged = (saved: ModelSettings, previous: ModelSettingsResponse): ModelSettingsResponse => ({
+  const merged = (
+    saved: ModelSettings & { agy?: AgyCliStatus },
+    previous: ModelSettingsResponse,
+  ): ModelSettingsResponse => ({
     ...previous,
     provider: saved.provider,
     model: saved.model,
+    adapter: saved.adapter ?? adapterOf(saved.provider),
     choices: saved.choices,
+    lastPi: saved.lastPi ?? previous.lastPi,
+    lastAgy: saved.lastAgy ?? previous.lastAgy,
+    agy: saved.agy ?? previous.agy,
   });
 
   const persistChoices = async (next: ModelChoice[]) => {
@@ -131,11 +149,44 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
       });
       setData((prev) => (prev ? merged(saved, prev) : prev));
       setChoices(saved.choices);
-      setStatus({ text: `已切换到 ${saved.provider}/${saved.model}；下一轮唤醒会用新模型重建会话。` });
+      window.dispatchEvent(new Event("rabbit-bot:scheduler-changed"));
+      setStatus({
+        text: `已切换到 ${saved.provider}/${saved.model}（${
+          adapterOf(saved.provider) === "antigravity" ? "Antigravity CLI 适配" : "Pi 内置引擎"
+        }）；下一轮唤醒生效。`,
+      });
     } catch (e) {
       setStatus({ text: `切换失败：${friendlyError(e)}`, error: true });
     } finally {
       setSwitching("");
+    }
+  };
+
+  const switchAdapter = async (target: UfaAdapter) => {
+    if (!data) return;
+    const currentAdapter = data.adapter ?? adapterOf(data.provider);
+    if (currentAdapter === target) return;
+    setSwitchingAdapter(target);
+    setStatus({
+      text: `正在切换 UFA 适配引擎为 ${target === "antigravity" ? "Antigravity CLI" : "Pi 内置引擎"}…`,
+    });
+    try {
+      const saved = await request<ModelSettings & { agy?: AgyCliStatus }>("/v1/llm/adapter", {
+        method: "POST",
+        body: { adapter: target },
+      });
+      setData((prev) => (prev ? merged(saved, prev) : prev));
+      setChoices(saved.choices);
+      window.dispatchEvent(new Event("rabbit-bot:scheduler-changed"));
+      setStatus({
+        text: `UFA 已切换为 ${
+          target === "antigravity" ? "Antigravity CLI (agy)" : "Pi 内置引擎"
+        }（当前主模型：${saved.provider}/${saved.model}）。`,
+      });
+    } catch (e) {
+      setStatus({ text: `切换适配引擎失败：${friendlyError(e)}`, error: true });
+    } finally {
+      setSwitchingAdapter("");
     }
   };
 
@@ -150,19 +201,82 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
       }));
   }, [choices, data]);
 
+  const currentAdapter: UfaAdapter = data ? (data.adapter ?? adapterOf(data.provider)) : "antigravity";
+  const agy = data?.agy;
+
   return (
     <>
       <StatusText text={status.text} error={status.error} />
 
       <Card>
         <CardHead>
-          <CardTitle>当前模型</CardTitle>
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle>UFA 适配引擎</CardTitle>
+            <Badge variant={currentAdapter === "antigravity" ? "done" : "info"}>
+              {currentAdapter === "antigravity" ? "Antigravity CLI (agy)" : "Pi 内置引擎"}
+            </Badge>
+            {agy ? (
+              <Badge variant={agy.available ? "default" : "warn"}>
+                {agy.available ? `agy ${agy.version}` : `agy 不可用：${agy.error || "未安装"}`}
+              </Badge>
+            ) : null}
+          </div>
           <Badge variant="info">{data ? `${data.provider} / ${data.model}` : "—"}</Badge>
         </CardHead>
         <CardBody>
-          <p className="m-0 text-[12.5px] leading-relaxed text-muted">
-            切换会立即生效：当前 pi 会话会被丢掉，下一轮唤醒用新模型重建。
-          </p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              disabled={!data || saving || !!switching || !!switchingAdapter}
+              onClick={() => void switchAdapter("antigravity")}
+              className={cx(
+                "flex flex-col items-start gap-1 rounded-[11px] border px-3 py-2.5 text-left transition disabled:opacity-60",
+                currentAdapter === "antigravity"
+                  ? "border-accent bg-accent-soft/60"
+                  : "border-border bg-surface2 hover:border-accent/50",
+              )}
+            >
+              <div className="flex w-full items-center justify-between gap-2">
+                <span className="text-[13px] font-semibold text-text">Antigravity 适配（agy -p）</span>
+                <Badge variant={currentAdapter === "antigravity" ? "done" : "default"}>
+                  {switchingAdapter === "antigravity"
+                    ? "切换中…"
+                    : currentAdapter === "antigravity"
+                      ? "当前使用"
+                      : "点击切换"}
+                </Badge>
+              </div>
+              <span className="text-[11.5px] leading-relaxed text-muted">
+                通过本机官方 <code className="font-mono">agy -p</code> 无头唤醒并桥接 UFA 工具，合规消耗 Antigravity 订阅配额（默认 Gemini 4 Carbon）。
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!data || saving || !!switching || !!switchingAdapter}
+              onClick={() => void switchAdapter("pi")}
+              className={cx(
+                "flex flex-col items-start gap-1 rounded-[11px] border px-3 py-2.5 text-left transition disabled:opacity-60",
+                currentAdapter === "pi"
+                  ? "border-accent bg-accent-soft/60"
+                  : "border-border bg-surface2 hover:border-accent/50",
+              )}
+            >
+              <div className="flex w-full items-center justify-between gap-2">
+                <span className="text-[13px] font-semibold text-text">Pi 内置引擎（API 直连）</span>
+                <Badge variant={currentAdapter === "pi" ? "done" : "default"}>
+                  {switchingAdapter === "pi"
+                    ? "切换中…"
+                    : currentAdapter === "pi"
+                      ? "当前使用"
+                      : "点击切换"}
+                </Badge>
+              </div>
+              <span className="text-[11.5px] leading-relaxed text-muted">
+                进程内直接运行 <code className="font-mono">pi-coding-agent</code> 会话，使用环境变量配置的 DeepSeek / OpenRouter 等 API Key。
+              </span>
+            </button>
+          </div>
           {data?.available_error ? (
             <p className="mt-2 text-xs text-amber">
               可用模型探测失败：{data.available_error}
@@ -173,7 +287,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
 
       <Card className="mt-2.5">
         <CardHead>
-          <CardTitle>备用模型</CardTitle>
+          <CardTitle>主备模型列表</CardTitle>
           <Badge>{choices.length} 个</Badge>
         </CardHead>
         <CardBody>
@@ -183,6 +297,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
             <div className="grid gap-1.5">
               {choices.map((choice) => {
                 const active = data?.provider === choice.provider && data?.model === choice.model;
+                const isAgy = adapterOf(choice.provider) === "antigravity";
                 const key = keyOf(choice);
                 return (
                   <div
@@ -194,6 +309,9 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
                         <span className="font-mono text-[12px]">
                           {choice.provider} / {choice.model}
                         </span>
+                        <Badge variant={isAgy ? "info" : "default"}>
+                          {isAgy ? "Antigravity" : "Pi"}
+                        </Badge>
                         {active ? <Badge variant="done">使用中</Badge> : null}
                       </div>
                       {choice.label ? (
@@ -203,7 +321,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
                     <Button
                       variant={active ? "ghost" : "primary"}
                       size="sm"
-                      disabled={active || saving || !!switching}
+                      disabled={active || saving || !!switching || !!switchingAdapter}
                       onClick={() => void switchTo(choice)}
                     >
                       {active ? "当前" : switching === key ? "切换中…" : "切换"}
@@ -211,7 +329,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
                     <Button
                       variant="danger"
                       size="sm"
-                      disabled={active || saving || !!switching}
+                      disabled={active || saving || !!switching || !!switchingAdapter}
                       onClick={() => void remove(choice)}
                     >
                       删除
@@ -223,7 +341,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
           )}
         </CardBody>
         <CardMeta className="px-4 pb-4">
-          <span>删除不影响当前会话里的上下文，只改可选列表。</span>
+          <span>直接切换到任意模型也会自动切到对应的 UFA 适配引擎（antigravity 或 Pi）。</span>
         </CardMeta>
       </Card>
 
@@ -234,7 +352,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
         <CardBody>
           {availableOptions.length ? (
             <div className="mb-3 flex flex-wrap items-end gap-2">
-              <Field label="从有凭据的模型里选" grow>
+              <Field label="从已就绪模型里选（含 Antigravity CLI 与有凭据的 Pi 模型）" grow>
                 <Select
                   value={pick}
                   onValueChange={setPick}
@@ -252,19 +370,19 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
             <Field label="provider">
               <Input
                 value={provider}
-                placeholder="deepseek / openrouter…"
+                placeholder="antigravity / deepseek / openrouter…"
                 onChange={(e) => setProvider(e.target.value)}
               />
             </Field>
             <Field label="model">
               <Input
                 value={model}
-                placeholder="deepseek-flash / gemini-4-argon…"
+                placeholder="gemini-4-carbon-medium / gemini-4-neon-high…"
                 onChange={(e) => setModel(e.target.value)}
               />
             </Field>
             <Field label="备注（可选）">
-              <Input value={label} placeholder="主用 / 便宜 / 备用" onChange={(e) => setLabel(e.target.value)} />
+              <Input value={label} placeholder="主用 / 高配 / 备用" onChange={(e) => setLabel(e.target.value)} />
             </Field>
           </div>
           <div className="mt-3">
@@ -273,8 +391,9 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
             </Button>
           </div>
           <p className="mt-2 text-[11.5px] leading-relaxed text-muted">
-            也可以直接在 config/local.json 的 <code className="font-mono">llm.models</code> 里预置多个
-            provider / model；管理台保存后会以运行时列表为准。
+            Antigravity 侧填 <code className="font-mono">provider=antigravity</code>（支持简写{" "}
+            <code className="font-mono">gemini-4-carbon</code>，自动映射为 Medium 档位）；也可在{" "}
+            <code className="font-mono">config/local.json</code> 的 <code className="font-mono">llm.models</code> 预置。
           </p>
         </CardBody>
       </Card>

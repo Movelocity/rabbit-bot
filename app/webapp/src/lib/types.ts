@@ -392,6 +392,9 @@ export interface SchedulerStatus {
   /** 服务端当前时间，用它对时，避免浏览器时钟漂移 */
   now: number;
   paused: boolean;
+  ufa_adapter?: UfaAdapter;
+  ufa_provider?: string;
+  ufa_model?: string;
   last_tick_at: number | null;
   next_tick_at: number | null;
   next_task_at: number | null;
@@ -545,6 +548,25 @@ export interface RuntimeFile {
   source: "runtime" | "repo" | "config";
 }
 
+export type UfaAdapter = "antigravity" | "pi";
+export type UfaMode = "antigravity" | "pi" | "paused";
+
+export interface AgyCliStatus {
+  available: boolean;
+  bin: string;
+  version: string;
+  error: string;
+}
+
+export interface UfaModeResponse {
+  mode: UfaMode;
+  paused: boolean;
+  adapter: UfaAdapter;
+  provider: string;
+  model: string;
+  agy: AgyCliStatus;
+}
+
 export interface ModelChoice {
   provider: string;
   model: string;
@@ -554,10 +576,14 @@ export interface ModelChoice {
 export interface ModelSettings {
   provider: string;
   model: string;
+  adapter?: UfaAdapter;
   choices: ModelChoice[];
+  lastPi?: { provider: string; model: string };
+  lastAgy?: string;
 }
 
 export interface ModelSettingsResponse extends ModelSettings {
+  agy?: AgyCliStatus;
   available: { provider: string; model: string; name: string }[];
   available_error?: string;
 }

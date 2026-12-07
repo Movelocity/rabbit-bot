@@ -56,6 +56,11 @@ export function parseRunnerUsage(file: string): TaskRunUsage {
   }> = [];
   const claudeAssistants = new Map<string, { input: number; output: number; cacheRead: number; cacheWrite: number }>();
   let claudeAssistantSeq = 0;
+  let agyStepCount = 0;
+  let agyDurationMs = 0;
+  const agyResultFallbacks: Array<{
+    input: number; output: number; reasoning: number; cacheRead: number; durationMs: number; turns: number;
+  }> = [];
 
   for (const line of raw.split("\n")) {
     if (!line.trim()) continue;
@@ -111,6 +116,41 @@ export function parseRunnerUsage(file: string): TaskRunUsage {
           delta: false,
         });
       }
+      continue;
+    }
+    // agy -p --output-format stream-json：step_update(agent_response, DONE) 带单步增量 usage，result 带整轮汇总。
+    if (e.event === "step_update" && e.step_update?.state === "DONE" && e.step_update?.step_type === "agent_response") {
+      const su = e.step_update;
+      const u = su.usage;
+      if (u && typeof u === "object") {
+        const input = Number(u.input_tokens) || 0;
+        const output = Number(u.output_tokens) || 0;
+        const reasoning = Number(u.thinking_tokens) || 0;
+        const cacheRead = Number(u.cache_read_tokens) || 0;
+        agyStepCount += 1;
+        usage.steps += 1;
+        usage.inputTokens += input;
+        usage.outputTokens += output;
+        usage.reasoningTokens += reasoning;
+        usage.cacheReadTokens += cacheRead;
+        usage.totalTokens += input + output + reasoning + cacheRead;
+      }
+      if (Number.isFinite(Number(su.duration_seconds))) {
+        agyDurationMs += Math.round(Number(su.duration_seconds) * 1000);
+      }
+      continue;
+    }
+    if (e.event === "result" && e.result?.usage) {
+      const r = e.result;
+      const u = r.usage;
+      agyResultFallbacks.push({
+        input: Number(u.input_tokens) || 0,
+        output: Number(u.output_tokens) || 0,
+        reasoning: Number(u.thinking_tokens) || 0,
+        cacheRead: Number(u.cache_read_tokens) || 0,
+        durationMs: Math.round((Number(r.duration_seconds) || 0) * 1000),
+        turns: Math.max(1, Number(r.num_turns) || 1),
+      });
       continue;
     }
     // codex exec --json：每次模型回合结束给一条 turn.completed，usage 是这一回合的用量。
@@ -197,8 +237,22 @@ export function parseRunnerUsage(file: string): TaskRunUsage {
     }
   }
 
+  if (agyStepCount === 0 && agyResultFallbacks.length) {
+    for (const r of agyResultFallbacks) {
+      usage.steps += r.turns;
+      usage.inputTokens += r.input;
+      usage.outputTokens += r.output;
+      usage.reasoningTokens += r.reasoning;
+      usage.cacheReadTokens += r.cacheRead;
+      usage.totalTokens += r.input + r.output + r.reasoning + r.cacheRead;
+      agyDurationMs += r.durationMs;
+    }
+  } else if (agyResultFallbacks.length && agyDurationMs === 0) {
+    agyDurationMs = agyResultFallbacks.reduce((s, r) => s + r.durationMs, 0);
+  }
+
   usage.exitedMs = exitedMs;
-  usage.durationMs = exitedMs || (lastStep > firstStep ? lastStep - firstStep : claudeDurationMs);
+  usage.durationMs = exitedMs || (lastStep > firstStep ? lastStep - firstStep : (claudeDurationMs || agyDurationMs));
   return usage;
 }
 

@@ -73,8 +73,30 @@
     "usdCny": 7.1
   },
   "llm": {
-    "provider": "deepseek",
-    "model": "deepseek-flash",
+    "provider": "antigravity",
+    "model": "gemini-4-carbon-medium",
+    "models": [
+      {
+        "provider": "antigravity",
+        "model": "gemini-4-carbon-medium",
+        "label": "Gemini 4 Carbon (Medium)"
+      },
+      {
+        "provider": "antigravity",
+        "model": "gemini-4-carbon-high",
+        "label": "Gemini 4 Carbon (High)"
+      },
+      {
+        "provider": "antigravity",
+        "model": "gemini-4-neon-high",
+        "label": "Gemini 4 Neon (High)"
+      },
+      {
+        "provider": "deepseek",
+        "model": "deepseek-flash",
+        "label": "DeepSeek Flash（Pi 备用）"
+      }
+    ],
     "thinkingLevel": "off",
     "maxRetries": 2
   },

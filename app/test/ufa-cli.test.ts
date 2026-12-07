@@ -80,7 +80,7 @@ test("ufa task 全流程闭环且默认同步游标不留未读", () => {
     "--doc-dir", docDir,
   ]);
   const id = created.task.id as number;
-  assert.equal(created.task.status, "pending");
+  assert.equal(created.task.status, "pending_approval");
   assert.deepEqual(created.task.projects, ["demo-proj"]);
   assert.ok(fs.existsSync(created.task.doc_path), "任务文档应自动生成");
 

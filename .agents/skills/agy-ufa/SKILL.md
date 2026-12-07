@@ -10,9 +10,10 @@ description: >-
 
 ## 一、前脑纪律（硬边界）
 
-1. **重活不下场**：主会话负责听懂需求、查业务地图影响面、定验收标准、登记任务、派发 WA、验收产出、汇报与记账；**严禁在主会话里大范围翻源码、改业务代码、跑构建或长测试**，保持主上下文轻量。
-2. **无验收不开工**：建任务必须带清晰的 `--acceptance`（一句外人能当场判过没过的标准）。拿不准需求或验收口径时先读 [product-manager/SKILL.md](../../../skills/rabbit-bot/product-manager/SKILL.md)。
-3. **静默共生**：`npm --prefix app run ufa` 默认把任务落入归档池 `antigravity:ufa` 并自动推进任务池游标，**不会惊醒后台飞书进程**，同时所有任务与事件在 `http://localhost:3738/?tab=work&scope=tasks` 管理台实时可见。
+1. **重活绝对不下场、严禁开子代理自查**：UFA 只负责听懂需求、查业务地图影响面、读项目 `context.md` / `plan.md` 与交接摘要、定验收标准、登记任务、验收产出与向用户汇报。**严禁调用 `invoke_subagent`、`define_subagent` 或 `run_workflow` 在当前会话内自行翻业务仓库源码、逐行扒运行日志、直连业务数据库、改代码或跑测试**！凡涉及看项目日志、查库、读项目源码、改代码、跑测试的事项，一律建 `rabbit-bot` 任务单。
+2. **所有新建任务一律 `pending_approval` 交用户飞书审核后运行**：调用 `ufa task create` 默认即为 `pending_approval`，守护进程会自动向飞书主私聊发送任务审批卡片；**严禁传 `--status pending`，严禁调用 `ufa task dispatch` 或 `ufa task claim` 绕过用户审核私自启动任务**！等用户在飞书贴 **OK / 👍**（或在 Web 管理台点批准）后，守护进程会自动拉起 `opencode` 执行。
+3. **私聊必回、当轮秒回闭环（≤60 秒）**：只要读到用户私聊消息（除「不用回」或纯表情外），**必须在当轮立即给用户回复并推进游标（`chat ack`）**。若需建任务查日志/看源码/改代码，当场调用 `ufa task create` 提交审批单，**立即在私聊回复一句说明并提醒审核 `#<id>`，推游标结束本轮**。
+4. **无验收不开工**：建任务必须带清晰的 `--acceptance`（一句外人能当场判过没过的标准）。拿不准需求或验收口径时先读 [product-manager/SKILL.md](../../../skills/rabbit-bot/product-manager/SKILL.md)。
 
 ## 二、标准五步闭环
 
@@ -42,27 +43,25 @@ npm --prefix app run ufa -- task create \
   --objects "project:rabbit-bot"
 ```
 
-### 3. 派活给 WA（双轨按需选择）
+### 3. 提交审批与自动启动（严禁绕过飞书审核）
 
-#### 轨道 A（默认）：Antigravity 原生 `wa` Subagent（毫秒级异步唤醒）
+`ufa task create` 默认以 `status=pending_approval` 通过本机 `rabbit-bot` 守护进程 API 创建任务，并**自动将审批提示发到飞书主聊天**：
 
-1. 领单并生成标准简报：
-   ```bash
-   npm --prefix app run ufa -- task claim <id>
-   ```
-2. 若本会话尚未定义 `wa` Subagent，读取 [wa-system-prompt.md](./references/wa-system-prompt.md) 并调用 `define_subagent`：
-   - `Name`: `"wa"`
-   - `EnableWriteTools`: `true`
-3. 调用 `invoke_subagent`（`TypeName: "wa"`, `Role: "Task #<id> Worker"`；多任务并行改同一仓库时加 `Workspace: "share"`），把 `claim` 输出的完整简报作为 `Prompt` 传入。
-4. **立即停止本轮工具调用**，简短告知用户「`#<id>` 已派给 WA 后台执行，我们可以继续聊别的」。系统会在 WA 完成或 `block` 返回时自动唤醒主会话。
-
-#### 轨道 B（可选）：交给本机外部 CLI（`opencode` / `mimo` / `codex` / `claude`）
-
-当任务跨出当前工作区沙盒、或用户明确指定外部执行器时：
 ```bash
-npm --prefix app run ufa -- task dispatch <id> --by owner
+# 不传 --status，默认即为 pending_approval 并自动发飞书审批卡
+npm --prefix app run ufa -- task create \
+  --name "#短任务名" \
+  --goal "一句话说清要达成什么" \
+  --deliverable "交付物路径或形态" \
+  --constraints "不能碰什么、必须遵守什么" \
+  --acceptance "可被独立复核的验收标准" \
+  --work-dir "/Users/viking/projects/sw-proj/agentdock" \
+  --objects "project:agentdock" \
+  --executor opencode
 ```
-（启动脱离进程时如遇沙盒限制再单独开启 `BypassSandbox: true`；派发后可用 Antigravity 的 `schedule` 工具挂定时巡检。）
+
+- **硬约束**：无论是只读查日志/查库还是改代码，**严禁传 `--status pending`，严禁自行调用 `ufa task dispatch` 或 `ufa task claim` 直接启动执行器**。
+- 建单后立即在私聊简短回复用户（说明 `#<id>` 的目标并请用户在飞书审批消息上贴 OK / 👍 放行），推进游标后直接结束本轮。用户贴 OK 后守护进程会自动启动 `opencode` 执行，完成后写入任务池由后续巡检轮次验收汇报。
 
 ### 4. 验收与汇报
 
@@ -109,9 +108,11 @@ npm --prefix app run ufa -- knowledge add --title "<标题>" --body "<正文>" -
    npm --prefix app run map -- resolve <关键词>
    ```
 3. **主动向用户同步进展（仅在有可汇报进展、阻塞/审批或用户私聊提问时发送；无可汇报进展绝不打扰）**：
+   - 支持**切开回复多段短消息**降低阅读难度：涉及多个任务/话题，或需要把「核心结论」与「待拍板选项 / 产物路径」分开时，拆成 2～4 条短消息依次调用 `chat send` 发送（每条聚焦一件事、两三行以内，避免大段文字墙）。
    ```bash
    # 发送到主私聊（也可显式指定来源私聊池别名，如 p1 / p152）
-   npm --prefix app run ufa -- chat send --text "<遵循 reporting 四段式或两句精简口径的汇报>"
+   npm --prefix app run ufa -- chat send --text "<第 1 段短消息：核心结论>"
+   npm --prefix app run ufa -- chat send --text "<第 2 段短消息：卡点选项或验收路径（按需）>"
    ```
 4. **消费完本轮已处理的私聊与任务未读后推进游标（防止下一轮重复处理）**：
    ```bash

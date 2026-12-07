@@ -47,10 +47,15 @@ export interface TaskStats {
   tasks: TaskStatsRow[];
 }
 
-/** 老任务没有 exec_usage_at 时，从 runner.jsonl 回填一次。 */
+/** 老任务没有 exec_usage_at 时，从 runner.jsonl 回填一次；只补统计字段，不刷新 updated_at 避免触发重复汇报。 */
 export function ensureTaskUsage(store: Store, dataDir: string, task: Task, force = false): Task {
   if (!force && task.exec_usage_at) return task;
-  return updateTask(store, task.id, taskUsagePatch(parseRunnerUsage(runnerLogPath(dataDir, task.id))));
+  return updateTask(
+    store,
+    task.id,
+    taskUsagePatch(parseRunnerUsage(runnerLogPath(dataDir, task.id))),
+    { touchUpdatedAt: false },
+  );
 }
 
 function zeroSummary(): TaskStatsSummary {

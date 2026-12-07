@@ -26,9 +26,10 @@ import { EmojiTable } from "./core/emoji.ts";
 import { mediaId, toImageContent } from "./core/media.ts";
 import type { ImagePart } from "./agent/engine.ts";
 import type { Attachment } from "./types.ts";
-import { PiEngine, resolveModel, type AgentEngine, type RunResult } from "./agent/engine.ts";
+import { PiEngine, SwitchableEngine, resolveModel, type AgentEngine, type RunResult } from "./agent/engine.ts";
 import { buildAbortNote } from "./agent/abort-note.ts";
 import { effectiveModelSettings, saveModelSettings, type ModelSettings } from "./ops/model-settings.ts";
+import { isAntigravityProvider, listAgyModels } from "./ops/agy.ts";
 import { createTools, type RbExec } from "./agent/tools.ts";
 import { ApprovalGate } from "./core/approval.ts";
 import { TaskApprovalGate, formatTaskApprovalText, taskApprovalTimeoutMs, type TaskApprovalOutcome, type TaskApprovalTarget } from "./core/task-approval.ts";
@@ -62,6 +63,8 @@ export interface AppOptions {
   rbExec?: RbExec;
   /** 测试注入：替换任务执行器可执行文件（审批通过后启动任务用） */
   executorBin?: string;
+  /** 测试注入：替换 Antigravity CLI 可执行文件 */
+  agyBin?: string;
 }
 
 /**
@@ -330,9 +333,9 @@ export class App {
       currentUnread: () => this.reviewCtx.unread,
       primaryPool: () => this.reviewCtx.pool,
     });
-    this.engine = new PiEngine({
+    this.engine = new SwitchableEngine({
       cfg, store: this.store, log: this.log, tools, systemPrompt: () => systemPrompt(cfg, this.emoji.commonIds(), this.store),
-      model: o.model, modelRuntime: o.modelRuntime, inMemorySessions: o.inMemorySessions,
+      model: o.model, modelRuntime: o.modelRuntime, inMemorySessions: o.inMemorySessions, agyBin: o.agyBin,
       onUsage: (u) => this.store.addUsageEvent({ ...u, source: "llm" }),
     });
     this.watchdog = new AgentWatchdog({
@@ -348,29 +351,41 @@ export class App {
     };
   }
 
-  /** 管理台：当前可用（有凭据）的模型，用于校验和展示。 */
+  /** 管理台：当前可用（有凭据）的模型，合并 Antigravity CLI 与 Pi 可用目录。 */
   async listAvailableModels(): Promise<{ provider: string; model: string; name: string }[]> {
-    const available = await this.o.modelRuntime.getAvailable();
-    return available.map((m) => ({
-      provider: m.provider,
-      model: m.id,
-      name: (m as { name?: string }).name || m.id,
-    }));
+    const [agy, available] = await Promise.all([
+      listAgyModels(this.o.agyBin).catch(() => []),
+      this.o.modelRuntime.getAvailable(),
+    ]);
+    return [
+      ...agy,
+      ...available.map((m) => ({
+        provider: m.provider,
+        model: m.id,
+        name: (m as { name?: string }).name || m.id,
+      })),
+    ];
   }
 
-  /** 管理台：切换主模型。先解析并校验凭据，成功后才重建会话。 */
+  /** 管理台：切换主模型（支持在 Antigravity CLI 与 Pi 引擎之间在线热切换）。 */
   async switchModel(provider: string, model: string): Promise<ModelSettings> {
     const current = effectiveModelSettings(this.o.cfg);
-    if (current.provider === provider && current.model === model) return current;
     if (this.queue.isBusy()) throw new Error("正在处理一条唤醒，等这轮结束后再切换");
     const cfg = this.o.cfg;
     const resolved = await resolveModel({
       ...cfg,
       llm: { ...cfg.llm, provider, model },
-    } as Config);
+    } as Config, { agyBin: this.o.agyBin });
+    if (current.provider === resolved.model.provider && current.model === resolved.model.id) {
+      return current;
+    }
     // 解析模型要读磁盘/探测凭据，期间可能又进来一轮唤醒：切会话前再确认一次
     if (this.queue.isBusy()) throw new Error("正在处理一条唤醒，等这轮结束后再切换");
-    const next = saveModelSettings(cfg, { provider, model, choices: current.choices });
+    const next = saveModelSettings(cfg, {
+      provider: resolved.model.provider,
+      model: resolved.model.id,
+      choices: current.choices,
+    });
     this.engine.switchModel(resolved.model, resolved.modelRuntime);
     this.o.model = resolved.model;
     this.o.modelRuntime = resolved.modelRuntime;
@@ -463,7 +478,7 @@ export class App {
     const thresholdMs = this.o.cfg.scheduler.longTaskWarnMs ?? 600_000;
     if (!(thresholdMs > 0)) return;
     try {
-      const r = sweepLongRunningTasks(this.store, { now: this.clock.now(), thresholdMs });
+      const r = sweepLongRunningTasks(this.store, { now: this.clock.now(), thresholdMs, dataDir: this.o.cfg.dataDir });
       if (r.warned.length) {
         this.log.info(`长任务巡检：${r.warned.length} 个任务超过各自预估耗时（未设时默认 ${Math.round(thresholdMs / 60_000)} 分钟），已写进任务池并唤醒 UFA（${r.warned.map((id) => `#${id}`).join(" ")}）`);
       }
@@ -669,18 +684,28 @@ export class App {
 
   // ---------- 后台记忆梳理 ----------
 
-  /** 每轮唤醒后累加用户回合；到点由 maybeMemoryReview 决定跑不跑。 */
+  private isUserChatPool(poolId: string): boolean {
+    const kind = this.store.getPool(poolId)?.kind;
+    return kind === "private" || kind === "group";
+  }
+
+  /** 每轮唤醒后累加用户回合（排除任务池/日程池内部事件）；到点由 maybeMemoryReview 决定跑不跑。 */
   private noteInboundMessages(unread: StoredMessage[]): void {
-    const inbound = unread.filter((m) => !m.from_self && m.sender_id !== "system").length;
+    const inbound = unread.filter(
+      (m) => !m.from_self && m.sender_id !== "system" && this.isUserChatPool(m.pool_id),
+    ).length;
     if (!inbound) return;
     this.memoryReviewState = { ...this.memoryReviewState, turns: this.memoryReviewState.turns + inbound };
     try { saveMemoryReviewState(this.o.cfg, this.memoryReviewState); } catch { /* 状态写失败不影响唤醒 */ }
   }
 
   private pickReviewPool(unread: StoredMessage[]): string | null {
-    const inbound = unread.filter((m) => !m.from_self && m.user_id && m.sender_id !== "system");
+    const inbound = unread.filter(
+      (m) => !m.from_self && m.user_id && m.sender_id !== "system" && this.isUserChatPool(m.pool_id),
+    );
     if (inbound.length) return inbound[inbound.length - 1].pool_id;
-    return resolvePrimaryPool(this.store, this.activeWake) ?? null;
+    const primary = resolvePrimaryPool(this.store, this.activeWake);
+    return primary && this.isUserChatPool(primary) ? primary : null;
   }
 
   /**
@@ -810,7 +835,9 @@ export class App {
   private usageExtra(res: { cacheHit?: number; cacheMiss?: number; outTokens?: number }) {
     const cfg = this.o.cfg;
     const split = { hit: res.cacheHit ?? 0, miss: res.cacheMiss ?? 0, out: res.outTokens ?? 0 };
-    const usd = costUsd(cfg.llm.model, split, Date.now(), cfg.limits.offPeakHolidays ?? []);
+    const usd = isAntigravityProvider(cfg.llm.provider)
+      ? 0
+      : costUsd(cfg.llm.model, split, Date.now(), cfg.limits.offPeakHolidays ?? []);
     return { cacheHit: split.hit, cacheMiss: split.miss, outTokens: split.out, costUsd: usd };
   }
 

@@ -66,8 +66,23 @@ export const PRICES: Record<string, ModelPrice> = {
   },
 };
 
-/** 表里没有的模型：按 flash 的价算，宁可高估也不要把账做漏 */
+const ZERO_PRICE: ModelPrice = {
+  hit: { peak: 0, off: 0 },
+  miss: { peak: 0, off: 0 },
+  out: { peak: 0, off: 0 },
+};
+
+/** Antigravity CLI 订阅额度模型（走本机个人配额池，API 账面美元成本为 0）。 */
+export function isSubscriptionQuotaModel(model: string): boolean {
+  const m = String(model ?? "").trim().toLowerCase();
+  if (!m) return false;
+  if (m.startsWith("antigravity/")) return true;
+  return /^(gemini-4-(carbon|neon|hydrogen)(-|$)|gemini-pro-orchestrator(-|$)|claude-(opus|sonnet)-5-5(-|$))/.test(m);
+}
+
+/** 表里没有的模型：按 flash 的价算，宁可高估也不要把账做漏；订阅配额模型记为 0。 */
 export function priceOf(model: string): ModelPrice {
+  if (isSubscriptionQuotaModel(model)) return ZERO_PRICE;
   return PRICES[model] ?? PRICES['deepseek-flash'];
 }
 

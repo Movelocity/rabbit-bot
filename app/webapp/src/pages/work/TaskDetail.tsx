@@ -15,6 +15,7 @@ function executorConfirmText(executor: string): string {
   if (executor === "mimo") return "mimo";
   if (executor === "codex") return "codex（带 --dangerously-bypass-approvals-and-sandbox）";
   if (executor === "claude") return "claude（带 --permission-mode bypassPermissions）";
+  if (executor === "agy") return "agy（Antigravity 无头模式，默认 gemini-4-hydrogen-high）";
   return "opencode（带 --dangerously-skip-permissions）";
 }
 
@@ -31,7 +32,7 @@ function buildDetailRows(t: TaskView): DetailRow[] {
   add("result", t.result);
   add("artifact", t.artifact, true);
   add("work_dir", t.work_dir, true);
-  add("model", t.model, true);
+  add("model", t.model || (t.executor === "agy" ? "gemini-4-hydrogen-high（默认）" : ""), true);
   add("stage", t.stage);
   add("attempt", t.attempt ? `第 ${t.attempt} 次` : "");
   add("eta", t.eta_ms ? `${Math.round(t.eta_ms / 60_000)} 分钟（超时在任务群提醒）` : "");

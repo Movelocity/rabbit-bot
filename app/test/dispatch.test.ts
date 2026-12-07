@@ -40,6 +40,8 @@ if (process.env.FAKE_EXEC_FIELD === "codex") {
   console.log(JSON.stringify({ type: "thread.started", thread_id: sid }));
 } else if (process.env.FAKE_EXEC_FIELD === "claude") {
   console.log(JSON.stringify({ type: "system", subtype: "init", session_id: sid }));
+} else if (process.env.FAKE_EXEC_FIELD === "agy") {
+  console.log(JSON.stringify({ event: "init", conversation_id: sid, init: { model: "gemini-4-hydrogen-high" } }));
 } else {
   console.log(JSON.stringify({ type: "step_start", sessionID: sid }));
 }
@@ -401,6 +403,7 @@ test("startTask / resumeTask：claude 用 -p stream-json，从 system/session_id
     assert.equal(argv[argv.indexOf("--permission-mode") + 1], "bypassPermissions");
     assert.equal(argv[argv.indexOf("--disallowedTools") + 1], "AskUserQuestion");
     assert.equal(argv[argv.indexOf("--model") + 1], "claude-sonnet-4-5");
+    assert.equal(argv[argv.length - 2], "--");
     assert.equal(argv[argv.length - 1], `读 ${docPath} 并执行`);
     assert.equal(argv.includes("--resume"), false, "新任务不该带 --resume");
     assert.equal(result.session_id, "ses_fake_123");
@@ -415,7 +418,65 @@ test("startTask / resumeTask：claude 用 -p stream-json，从 system/session_id
     const at = argv2.indexOf("--resume");
     assert.ok(at > 0, `claude resume 参数缺 --resume：${argv2.join(" ")}`);
     assert.equal(argv2[at + 1], "ses_fake_123");
+    assert.equal(argv2[argv2.length - 2], "--");
     assert.equal(argv2[argv2.length - 1], `继续任务，先读 ${docPath}`);
+    assert.equal(resumed.session_id, "ses_fake_123");
+
+    // 回归：未指定 model 时，--disallowedTools 后紧跟 "--"，避免变长参数把 prompt 当成工具名吞掉
+    updateTask(store, task.id, { model: "" });
+    const out3 = recordPath();
+    process.env.FAKE_EXEC_OUT = out3;
+    await startTask(store, getTask(store, task.id)!, {
+      apiBase: "http://127.0.0.1:9999", token: "t", dataDir: root, runtimeDir, executorBin: fakeBin,
+    });
+    const argv3: string[] = (await readRecord(out3)).argv;
+    assert.equal(argv3.includes("--model"), false);
+    const dt = argv3.indexOf("--disallowedTools");
+    assert.deepEqual(argv3.slice(dt), ["--disallowedTools", "AskUserQuestion", "--", `读 ${docPath} 并执行`]);
+  } finally {
+    delete process.env.FAKE_EXEC_FIELD;
+    store.close();
+  }
+});
+
+test("startTask / resumeTask：agy 默认用 gemini-4-hydrogen-high，抓 conversation_id 并带 --conversation 恢复", async () => {
+  const { store, task } = setup();
+  const docPath = writeTaskDoc(store, task, { apiBase: "http://127.0.0.1:9999", runtimeDir });
+  const out = recordPath();
+  process.env.FAKE_EXEC_OUT = out;
+  process.env.FAKE_EXEC_FIELD = "agy";
+  delete process.env.FAKE_EXEC_SLEEP;
+  updateTask(store, task.id, { executor: "agy", model: "" });
+  try {
+    const result = await startTask(store, getTask(store, task.id)!, {
+      apiBase: "http://127.0.0.1:9999", token: "t", dataDir: root, runtimeDir, executorBin: fakeBin,
+    });
+    const argv: string[] = (await readRecord(out)).argv;
+    assert.equal(argv[0], "-p");
+    assert.equal(argv[1], `读 ${docPath} 并执行`);
+    assert.equal(argv[argv.indexOf("--model") + 1], "gemini-4-hydrogen-high");
+    assert.equal(argv[argv.indexOf("--output-format") + 1], "stream-json");
+    assert.ok(argv.includes("--dangerously-skip-permissions"));
+    assert.ok(argv.includes("--disable-slash-commands"));
+    assert.equal(argv.includes("--add-dir"), false, "不传 --add-dir，避免抢占 agy 默认命令工作目录");
+    assert.deepEqual(
+      JSON.parse(argv[argv.indexOf("--settings") + 1]),
+      { allowNonWorkspaceAccess: true, toolPermission: "always-proceed" },
+    );
+    assert.equal(argv.includes("--conversation"), false, "新任务不该带 --conversation");
+    assert.equal(result.session_id, "ses_fake_123");
+    assert.equal(getTask(store, task.id)?.worker_id, `agy-${task.id}`);
+
+    const out2 = recordPath();
+    process.env.FAKE_EXEC_OUT = out2;
+    const resumed = await resumeTask(store, getTask(store, task.id)!, {
+      apiBase: "http://127.0.0.1:9999", token: "t", dataDir: root, runtimeDir, executorBin: fakeBin,
+    });
+    const argv2: string[] = (await readRecord(out2)).argv;
+    const at = argv2.indexOf("--conversation");
+    assert.ok(at > 0, `agy resume 参数缺 --conversation：${argv2.join(" ")}`);
+    assert.equal(argv2[at + 1], "ses_fake_123");
+    assert.equal(argv2[1], `继续任务，先读 ${docPath}`);
     assert.equal(resumed.session_id, "ses_fake_123");
   } finally {
     delete process.env.FAKE_EXEC_FIELD;
@@ -639,12 +700,39 @@ test("任务先 complete、执行器后退出：watcher 仍要清 runner_pid 并
     assert.equal(fresh.runner_pid, null, "执行器退出后 watcher 要清 pid");
     assert.equal(fresh.status, "done", "退出事件不能把已完成任务改回 running");
     assert.equal(fresh.exec_total_tokens, 15, "complete 之后的退出也要落用量");
+    assert.equal(fresh.updated_at, done.updated_at, "终态后的退出收尾不能刷新 updated_at 击穿转述游标");
     const exitEvent = listTaskEvents(store, task.id).find((e) => /执行器进程已退出/.test(e.text));
     assert.ok(exitEvent, "缺少退出事件");
     assert.match(exitEvent.text, /正常退出/);
+    // 消费掉 complete 那条事件后，收尾退出事件本身不能再算未读唤醒 UFA
+    store.advanceCursor(done.task_pool_id, exitEvent.seq - 1);
+    assert.deepEqual(store.poolsWithUnread(), [], "终态后的退出事件不应算未读");
   } finally {
     delete process.env.FAKE_EXEC_SLEEP;
     delete process.env.FAKE_EXEC_TOKENS;
+  }
+  store.close();
+});
+
+test("启动事件不计未读；running 半途进程退出仍计未读唤醒 UFA", async () => {
+  const { store, task } = setup();
+  writeTaskDoc(store, task, { apiBase: "http://127.0.0.1:9999", runtimeDir });
+  process.env.FAKE_EXEC_OUT = recordPath();
+  process.env.FAKE_EXEC_SLEEP = "5000";
+  try {
+    await startTask(store, task, {
+      apiBase: "http://127.0.0.1:9999", token: "t", dataDir: root, runtimeDir, executorBin: fakeBin,
+    });
+    assert.deepEqual(store.poolsWithUnread(), [], "启动回执只留痕，不应算未读唤醒 UFA");
+    await stopTask(store, getTask(store, task.id)!, { graceMs: 2000, dataDir: root });
+    assert.deepEqual(store.poolsWithUnread(), [], "主动停止回执不应算未读唤醒 UFA");
+
+    // 模拟 running 期间进程意外消失：必须进入未读池唤醒 UFA 自愈
+    updateTask(store, task.id, { status: "running", runner_pid: 999999, runner_started_at: Date.now() });
+    sweepDeadRunners(store, { dataDir: root });
+    assert.deepEqual(store.poolsWithUnread(), [task.task_pool_id], "半途异常退出必须唤醒 UFA");
+  } finally {
+    delete process.env.FAKE_EXEC_SLEEP;
   }
   store.close();
 });

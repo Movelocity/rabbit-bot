@@ -678,3 +678,68 @@ test("中止重试带上接续说明：重试轮知道上一轮做到哪、卡�
   assert.doesNotMatch(prompts[2], /接续：上一轮被中止/, "接续说明只用一次");
   await t.done();
 });
+
+test("任务转述后进程收尾退出 + 任务池事件：不重复转述，也不误触发记忆梳理", async () => {
+  const t = await setup();
+  const { saveMemoryReviewSettings, loadMemoryReviewState, saveMemoryReviewState } = await import("../src/ops/memory-review.ts");
+  const { completeTask } = await import("../src/core/workers.ts");
+  const { sweepDeadRunners } = await import("../src/core/dispatch.ts");
+
+  saveMemoryReviewSettings(t.cfg, { enabled: true, everyTurns: 2, minIntervalSec: 60 });
+  saveMemoryReviewState(t.cfg, { turns: 1, lastReviewAt: 0, lastOutcome: "" });
+  (t.app as any).memoryReviewState = loadMemoryReviewState(t.cfg);
+  let reviewCalls = 0;
+  const origReview = (t.app.engine as any).review.bind(t.app.engine);
+  (t.app.engine as any).review = async (...args: any[]) => { reviewCalls++; return origReview(...args); };
+
+  const at = t.clock.now();
+  const saved = t.app.store.insertMessage({
+    platform: "mock", external_chat_id: "dm-relay-clean", pool_kind: "private", msg_id: "m_relay_clean",
+    sender_id: "ou_1", sender_name: "他", ts: at, text: "帮我干活",
+    reply_to: null, mentions: [], is_mention_me: false, media_type: "text",
+  })!;
+  const poolId = saved.pool_id;
+  t.cfg.sendReview = { ...(t.cfg.sendReview ?? {}), primaryPoolId: poolId } as any;
+  t.app.hub.takeUnread([poolId]);
+
+  const task = createTask(t.app.store, {
+    userId: "u1", poolId, name: "#收尾不重发", goal: "目标", work_dir: process.cwd(),
+  });
+  updateTask(t.app.store, task.id, {
+    status: "running", worker_id: `opencode-${task.id}`, runner_pid: 999998, runner_started_at: at,
+  });
+
+  // 1) 任务先调 complete，任务 tick 正常转述一次
+  completeTask(t.app.store, task.id, { workerId: `opencode-${task.id}`, result: "做完了", now: at + 1_000 });
+  await t.settle(t.cfg.scheduler.taskTickMs + 100);
+  assert.equal(t.wakes.filter((w) => w.outcome === "task-updated:relayed").length, 1, "首次应正常转述");
+
+  // 2) 4 秒后执行器进程退出收尾：清 pid 落用量，但不应击穿游标或产生 cooldown / 二次转述
+  t.clock.advance(4_000);
+  sweepDeadRunners(t.app.store, { dataDir: t.cfg.dataDir, now: t.clock.now() });
+  await t.settle(6 * 60_000);
+  assert.equal(
+    t.wakes.filter((w) => w.outcome === "skipped:task-relay-cooldown").length,
+    0,
+    "终态收尾退出不应产生冷却跳过刷屏",
+  );
+  assert.equal(
+    t.wakes.filter((w) => w.outcome === "task-updated:relayed").length,
+    1,
+    "5 分钟冷却后也不应把同一任务再重跑一次转述",
+  );
+
+  // 3) 即使任务池出现需介入事件唤醒了 UFA，也不应累加用户对话回合或触发记忆梳理
+  const task2 = createTask(t.app.store, {
+    userId: "u1", poolId, name: "#异常唤醒", goal: "目标2", work_dir: process.cwd(),
+  });
+  updateTask(t.app.store, task2.id, {
+    status: "running", worker_id: `opencode-${task2.id}`, runner_pid: 999997, runner_started_at: t.clock.now(),
+  });
+  sweepDeadRunners(t.app.store, { dataDir: t.cfg.dataDir, now: t.clock.now() });
+  await t.settle(t.cfg.scheduler.taskTickMs + 100);
+  assert.equal(loadMemoryReviewState(t.cfg).turns, 1, "任务池内部消息不应计入用户对话回合");
+  assert.equal(reviewCalls, 0, "任务池唤醒不应触发后台记忆梳理");
+
+  await t.done();
+});

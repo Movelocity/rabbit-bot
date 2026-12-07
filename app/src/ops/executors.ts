@@ -3,8 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import type { Executor } from "../core/executor.ts";
+import { EXECUTORS, type Executor } from "../core/executor.ts";
 import { resolveExecutable, spawnPlan } from "../core/platform.ts";
+import { resolveAgyBin } from "./agy.ts";
 
 export interface ExecutorInfo {
   name: Executor;
@@ -25,6 +26,11 @@ function codexBin(): string {
 
 function claudeBin(): string {
   return process.env.CLAUDE_BIN || "claude";
+}
+
+function agyBin(): string {
+  if (process.env.AGY_BIN) return process.env.AGY_BIN;
+  return resolveAgyBin() || "agy";
 }
 
 /** 异步探测，四个 CLI 并行跑；绝不阻塞事件循环（之前同步 spawn 一次要 1s+）。 */
@@ -88,7 +94,14 @@ export function configureExecutorCache(file: string): void {
   if (!file) return;
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Cache;
-    if (raw && Array.isArray(raw.list) && Number.isFinite(raw.at)) cache = { at: raw.at, list: raw.list };
+    if (
+      raw
+      && Array.isArray(raw.list)
+      && raw.list.length === EXECUTORS.length
+      && Number.isFinite(raw.at)
+    ) {
+      cache = { at: raw.at, list: raw.list };
+    }
   } catch {
     // 首次启动 / 文件损坏：忽略，等探测
   }
@@ -112,6 +125,7 @@ export function refreshExecutors(): Promise<ExecutorInfo[]> {
     probe("mimo", mimoBin()),
     probe("codex", codexBin()),
     probe("claude", claudeBin()),
+    probe("agy", agyBin()),
   ])
     .then((list) => {
       cache = { at: Date.now(), list };

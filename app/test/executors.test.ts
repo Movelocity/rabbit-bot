@@ -14,23 +14,26 @@ function fake(name: string, version: string): string {
   return file;
 }
 
-test("探测本机 opencode / mimo / codex / claude 的可用性和版本", async () => {
+test("探测本机 opencode / mimo / codex / claude / agy 的可用性和版本", async () => {
   const opencode = fake("opencode", "9.9.9-opencode");
   const mimo = fake("mimo", "9.9.9-mimo");
   const codex = fake("codex", "9.9.9-codex");
   const claude = fake("claude", "9.9.9-claude");
+  const agy = fake("agy", "9.9.9-agy");
   const oldPath = process.env.PATH;
   const oldMimo = process.env.MIMO_BIN;
   const oldCodex = process.env.CODEX_BIN;
   const oldClaude = process.env.CLAUDE_BIN;
+  const oldAgy = process.env.AGY_BIN;
   process.env.PATH = `${dir}:${oldPath ?? "/usr/bin:/bin"}`;
   process.env.MIMO_BIN = mimo;
   process.env.CODEX_BIN = codex;
   process.env.CLAUDE_BIN = claude;
+  process.env.AGY_BIN = agy;
   resetExecutorProbeCache();
   try {
     const list = await listExecutorsAsync();
-    assert.deepEqual(list.map((e) => e.name), ["opencode", "mimo", "codex", "claude"]);
+    assert.deepEqual(list.map((e) => e.name), ["opencode", "mimo", "codex", "claude", "agy"]);
     for (const e of list) {
       assert.equal(e.available, true, `${e.name} 应可用`);
       assert.equal(e.version, `9.9.9-${e.name}`);
@@ -40,11 +43,14 @@ test("探测本机 opencode / mimo / codex / claude 的可用性和版本", asyn
     assert.equal(list[1].bin, mimo);
     assert.equal(list[2].bin, codex);
     assert.equal(list[3].bin, claude);
+    assert.equal(list[4].bin, agy);
   } finally {
     process.env.PATH = oldPath;
     process.env.MIMO_BIN = oldMimo;
     process.env.CODEX_BIN = oldCodex;
     process.env.CLAUDE_BIN = oldClaude;
+    if (oldAgy === undefined) delete process.env.AGY_BIN;
+    else process.env.AGY_BIN = oldAgy;
   }
 });
 
@@ -74,14 +80,17 @@ test("没装的 CLI 返回 available=false，不抛异常", async () => {
   const missingMimo = path.join(dir, "nope-mimo");
   const missingCodex = path.join(dir, "nope-codex");
   const missingClaude = path.join(dir, "nope-claude");
+  const missingAgy = path.join(dir, "nope-agy");
   const oldPath = process.env.PATH;
   const oldMimo = process.env.MIMO_BIN;
   const oldCodex = process.env.CODEX_BIN;
   const oldClaude = process.env.CLAUDE_BIN;
+  const oldAgy = process.env.AGY_BIN;
   process.env.PATH = "/usr/bin:/bin";
   process.env.MIMO_BIN = missingMimo;
   process.env.CODEX_BIN = missingCodex;
   process.env.CLAUDE_BIN = missingClaude;
+  process.env.AGY_BIN = missingAgy;
   resetExecutorProbeCache();
   try {
     const list = await listExecutorsAsync();
@@ -97,10 +106,16 @@ test("没装的 CLI 返回 available=false，不抛异常", async () => {
     assert.equal(claude.available, false);
     assert.equal(claude.bin, missingClaude);
     assert.ok(claude.error);
+    const agy = list.find((e) => e.name === "agy")!;
+    assert.equal(agy.available, false);
+    assert.equal(agy.bin, missingAgy);
+    assert.ok(agy.error);
   } finally {
     process.env.PATH = oldPath;
     process.env.MIMO_BIN = oldMimo;
     process.env.CODEX_BIN = oldCodex;
     process.env.CLAUDE_BIN = oldClaude;
+    if (oldAgy === undefined) delete process.env.AGY_BIN;
+    else process.env.AGY_BIN = oldAgy;
   }
 });

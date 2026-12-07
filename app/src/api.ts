@@ -55,8 +55,9 @@ import { listSandboxFiles, readSandboxFile, writeSandboxFile } from "./ops/exec.
 import { listOutputs, listOutputTree, readOutput, readOutputRaw } from "./ops/outputs.ts";
 import { readWorkingMemory } from "./core/working-memory.ts";
 import {
-  effectiveModelSettings, normalizeChoice, saveModelSettings, MAX_MODEL_CHOICES, type ModelSettings,
+  effectiveModelSettings, normalizeChoice, pickTargetForAdapter, saveModelSettings, MAX_MODEL_CHOICES, type ModelSettings,
 } from "./ops/model-settings.ts";
+import { ANTIGRAVITY_PROVIDER, probeAgy, type UfaAdapter } from "./ops/agy.ts";
 import { listSkills } from "./ops/skills.ts";
 import { configureExecutorCache, listExecutorsAsync, refreshExecutors } from "./ops/executors.ts";
 import { DEFAULT_EXECUTOR, EXECUTORS, isExecutor } from "./core/executor.ts";
@@ -105,6 +106,8 @@ export interface ApiDeps {
   enqueue?: () => void;
   /** 测试注入：替换任务执行器可执行文件 */
   executorBin?: string;
+  /** 测试注入：替换 Antigravity CLI 可执行文件 */
+  agyBin?: string;
   /** 聊天中枢：网页直聊把用户消息直接 ingest 进池；没注入时 /v1/webchat/send 不可用 */
   hub?: Hub;
   /** 任务建好后发审批提示（原聊天或 IM 审批房）；不传则只能在 Web 任务页审批 */
@@ -524,7 +527,8 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
               try { available = await d.listModels(); }
               catch (e) { availableError = (e as Error).message; }
             }
-            return reply(200, { ...settings, available, ...(availableError ? { available_error: availableError } : {}) });
+            const agy = await probeAgy(d.agyBin);
+            return reply(200, { ...settings, agy, available, ...(availableError ? { available_error: availableError } : {}) });
           }
           if (parts.length === 3 && parts[2] === "models" && method === "PUT") {
             if (!Array.isArray(body.choices)) throw new HttpError(400, "choices 要是数组");
@@ -544,7 +548,89 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
             if (!provider || !model) throw new HttpError(400, "缺少 provider / model");
             return reply(200, await d.switchModel(provider, model));
           }
-          throw new HttpError(404, "用法：GET|PUT /v1/llm/models、POST /v1/llm/switch {provider, model}");
+          if (parts.length === 3 && parts[2] === "adapter" && method === "POST") {
+            if (!d.switchModel) throw new HttpError(400, "当前进程不支持切换 UFA 适配引擎");
+            const adapterRaw = typeof body.adapter === "string" ? body.adapter.trim().toLowerCase() : "";
+            if (adapterRaw !== "antigravity" && adapterRaw !== "pi") {
+              throw new HttpError(400, "adapter 只能是 antigravity 或 pi");
+            }
+            const adapter: UfaAdapter = adapterRaw;
+            const explicitProvider = typeof body.provider === "string" ? body.provider.trim() : "";
+            const explicitModel = typeof body.model === "string" ? body.model.trim() : "";
+            let target: { provider: string; model: string } | null = null;
+            if (adapter === "antigravity" && explicitModel) {
+              target = { provider: ANTIGRAVITY_PROVIDER, model: explicitModel };
+            } else if (adapter === "pi" && explicitProvider && explicitModel && explicitProvider.toLowerCase() !== ANTIGRAVITY_PROVIDER) {
+              target = { provider: explicitProvider, model: explicitModel };
+            } else {
+              const available = d.listModels ? await d.listModels().catch(() => []) : [];
+              target = pickTargetForAdapter(effectiveModelSettings(d.cfg), adapter, available);
+            }
+            if (!target) {
+              throw new HttpError(400, "尚未配置可用的 Pi 模型，请先在「对话模型」添加模型并配置凭据");
+            }
+            const saved = await d.switchModel(target.provider, target.model);
+            const agy = await probeAgy(d.agyBin);
+            return reply(200, { ...saved, agy });
+          }
+          throw new HttpError(404, "用法：GET|PUT /v1/llm/models、POST /v1/llm/switch {provider, model}、POST /v1/llm/adapter {adapter}");
+        }
+        case "ufa": {
+          if (parts.length === 3 && parts[2] === "mode" && method === "GET") {
+            const settings = effectiveModelSettings(d.cfg);
+            const paused = d.store.isPaused();
+            const agy = await probeAgy(d.agyBin);
+            return reply(200, {
+              mode: paused ? "paused" : settings.adapter,
+              paused,
+              adapter: settings.adapter,
+              provider: settings.provider,
+              model: settings.model,
+              agy,
+            });
+          }
+          if (parts.length === 3 && parts[2] === "mode" && (method === "PUT" || method === "POST")) {
+            const mode = typeof body.mode === "string" ? body.mode.trim().toLowerCase() : "";
+            if (mode !== "antigravity" && mode !== "pi" && mode !== "paused") {
+              throw new HttpError(400, "mode 只能是 antigravity、pi 或 paused");
+            }
+            if (mode === "paused") {
+              d.store.setPaused(true);
+              d.log?.info("UFA 已在线切为仅入池（关闭自动唤醒）");
+            } else {
+              if (!d.switchModel) throw new HttpError(400, "当前进程不支持在线切换 UFA 适配引擎");
+              const current = effectiveModelSettings(d.cfg);
+              const explicitProvider = typeof body.provider === "string" ? body.provider.trim() : "";
+              const explicitModel = typeof body.model === "string" ? body.model.trim() : "";
+              let target: { provider: string; model: string } | null = null;
+              if (mode === "antigravity" && explicitModel) {
+                target = { provider: ANTIGRAVITY_PROVIDER, model: explicitModel };
+              } else if (mode === "pi" && explicitProvider && explicitModel && explicitProvider.toLowerCase() !== ANTIGRAVITY_PROVIDER) {
+                target = { provider: explicitProvider, model: explicitModel };
+              } else {
+                const available = d.listModels ? await d.listModels().catch(() => []) : [];
+                target = pickTargetForAdapter(current, mode, available);
+              }
+              if (!target) {
+                throw new HttpError(400, "尚未配置可用的 Pi 模型，请先在「对话模型」添加模型并配置凭据");
+              }
+              await d.switchModel(target.provider, target.model);
+              d.store.setPaused(false);
+              d.log?.info(`UFA 模式已在线切换为 ${mode}（${target.provider}/${target.model}，自动唤醒已开启）`);
+            }
+            const settings = effectiveModelSettings(d.cfg);
+            const paused = d.store.isPaused();
+            const agy = await probeAgy(d.agyBin);
+            return reply(200, {
+              mode: paused ? "paused" : settings.adapter,
+              paused,
+              adapter: settings.adapter,
+              provider: settings.provider,
+              model: settings.model,
+              agy,
+            });
+          }
+          throw new HttpError(404, "用法：GET|PUT|POST /v1/ufa/mode {mode: 'antigravity'|'pi'|'paused'}");
         }
         case "users": {
           if (parts.length === 2 && method === "GET") return reply(200, d.store.listUsers());
@@ -687,6 +773,35 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
               ? (typeof body.eta_ms === "number" && Number.isFinite(body.eta_ms) ? Math.max(0, Math.floor(body.eta_ms)) : null)
               : parseEtaMs(body.eta);
             if (etaMs === null) throw new HttpError(400, "eta/eta_ms 看不懂：eta 给分钟数或 30m/2h，eta_ms 给毫秒");
+            const initStatus = body.status === undefined ? "pending_approval" : body.status;
+            if (initStatus !== "pending_approval" && initStatus !== "pending") {
+              throw new HttpError(400, "status 只能是 pending_approval 或 pending");
+            }
+            let context: { objects?: string[]; relations?: string[]; forbidden?: string[] } | undefined;
+            if (body.context !== undefined) {
+              if (!body.context || typeof body.context !== "object" || Array.isArray(body.context)) {
+                throw new HttpError(400, "context 必须是对象");
+              }
+              const rawCtx = body.context as Record<string, unknown>;
+              const arrOf = (k: string): string[] => {
+                if (rawCtx[k] === undefined) return [];
+                if (!Array.isArray(rawCtx[k]) || !rawCtx[k].every((x) => typeof x === "string")) {
+                  throw new HttpError(400, `context.${k} 必须是字符串数组`);
+                }
+                return (rawCtx[k] as string[]).map((x) => x.trim()).filter(Boolean);
+              };
+              const objects = arrOf("objects");
+              const relations = arrOf("relations");
+              const forbidden = arrOf("forbidden");
+              if (objects.length || relations.length || forbidden.length) {
+                const map = loadBusinessMap(d.store);
+                if (!map) throw new HttpError(400, "数据库里还没有业务地图，无法校验 context");
+                const bad = [...new Set([...objects, ...relations, ...forbidden])]
+                  .filter((id) => !map.byId.has(id) && !map.relationsById.has(id));
+                if (bad.length) throw new HttpError(400, `业务地图里没有这些 id：${bad.join(", ")}`);
+              }
+              context = { objects, relations, forbidden };
+            }
             const task = createTask(d.store, {
               userId: typeof body.user_id === "string" ? body.user_id : "",
               poolId: typeof body.pool_id === "string" ? body.pool_id : "",
@@ -696,20 +811,25 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
               constraints: typeof body.constraints === "string" ? body.constraints : undefined,
               acceptance: typeof body.acceptance === "string" ? body.acceptance : undefined,
               files: Array.isArray(body.files) || typeof body.files === "string" ? body.files : undefined,
+              context,
               start_at: typeof body.start_at === "number" ? body.start_at : undefined,
               work_dir: workDir,
               executor,
               model: typeof body.model === "string" ? body.model : undefined,
               eta_ms: etaMs ?? undefined,
-              status: "pending_approval",
+              status: initStatus,
             });
-            auditTaskApi(d.store, task.id, "create", `work_dir=${quoteArg(task.work_dir)} executor=${task.executor}`, {
-              work_dir: task.work_dir, executor: task.executor, goal: task.goal,
+            auditTaskApi(d.store, task.id, "create", `work_dir=${quoteArg(task.work_dir)} executor=${task.executor} status=${task.status}`, {
+              work_dir: task.work_dir, executor: task.executor, goal: task.goal, status: task.status,
             });
             // dispatch=true 只作为测试/内部逃生口，Web 和 UFA 都不走这条路。
             if (body.dispatch !== true) {
-              d.onTaskCreated?.(task);
-              return reply(201, formatTask(task));
+              if (task.status === "pending_approval") {
+                d.onTaskCreated?.(task);
+              } else {
+                writeTaskDoc(d.store, task, { apiBase, runtimeDir: d.cfg.runtimeDir, sharedDir: sharedDir(d.cfg), businessDir: businessDir(d.cfg) });
+              }
+              return reply(201, formatTask(getTask(d.store, task.id) ?? task));
             }
             writeTaskDoc(d.store, task, { apiBase, runtimeDir: d.cfg.runtimeDir, sharedDir: sharedDir(d.cfg), businessDir: businessDir(d.cfg) });
             const started = await startTask(d.store, getTask(d.store, task.id)!, {
@@ -1181,10 +1301,14 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
           // 运行态：给 Web 顶栏倒计时用，和 GET /v1/scheduler 的设置契约分开，老客户端不受影响
           if (parts.length === 3 && parts[2] === "status" && method === "GET") {
             const stats = d.scheduler?.stats?.();
+            const ms = effectiveModelSettings(d.cfg);
             return reply(200, {
               available: !!stats,
               now: Date.now(),
               paused: d.store.isPaused(),
+              ufa_adapter: ms.adapter,
+              ufa_provider: ms.provider,
+              ufa_model: ms.model,
               last_tick_at: stats?.lastTickAt ?? null,
               next_tick_at: stats?.nextTickAt ?? null,
               next_task_at: stats?.nextTaskAt ?? null,

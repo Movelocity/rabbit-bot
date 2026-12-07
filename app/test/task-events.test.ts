@@ -68,14 +68,20 @@ test("progress/complete 都写事件，时间戳递增且带本地时间", () =>
   updateTask(s, t.id, { status: "running", worker_id: "opencode-1" });
 
   progressTask(s, t.id, { workerId: "opencode-1", stage: "fetch", note: "正在拉数据", now: 2000 });
+  assert.deepEqual(s.poolsWithUnread(), [], "常规进度只留痕，不进未读唤醒 UFA");
+  progressTask(s, t.id, { workerId: "opencode-1", stage: "blocked", note: "缺测试凭据", now: 2500 });
+  assert.deepEqual(s.poolsWithUnread(), [t.task_pool_id], "blocked 阶段要进未读唤醒 UFA");
+  s.advanceCursor(t.task_pool_id, s.maxSeq(t.task_pool_id));
   completeTask(s, t.id, { workerId: "opencode-1", result: "全部通过", artifact: "report.md", now: 3000 });
+  assert.deepEqual(s.poolsWithUnread(), [t.task_pool_id], "完成事件要进未读");
 
   const events = listTaskEvents(s, t.id);
-  assert.deepEqual(events.map((e) => e.ts), [2000, 3000]);
+  assert.deepEqual(events.map((e) => e.ts), [2000, 2500, 3000]);
   assert.match(events[0].text, /阶段 fetch/);
   assert.match(events[0].text, /正在拉数据/);
-  assert.match(events[1].text, /任务完成：全部通过/);
-  assert.match(events[1].text, /report\.md/);
+  assert.match(events[1].text, /阶段 blocked/);
+  assert.match(events[2].text, /任务完成：全部通过/);
+  assert.match(events[2].text, /report\.md/);
   for (const e of events) assert.match(e.local, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
   assert.equal(events[0].sender, "opencode-1", "sender 用 worker_id");
 

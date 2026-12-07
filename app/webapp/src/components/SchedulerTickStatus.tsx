@@ -67,11 +67,15 @@ export function SchedulerTickStatus() {
       <span className="whitespace-nowrap font-mono text-[12px] font-semibold tabular-nums text-accent-ink">
         {text}
       </span>
-      {status?.paused && (
+      {status?.paused ? (
         <span className="whitespace-nowrap rounded-full border border-amber/40 bg-amber-soft px-1.5 py-px text-[10px] font-semibold text-amber max-[900px]:hidden">
           已暂停
         </span>
-      )}
+      ) : status?.ufa_adapter ? (
+        <span className="whitespace-nowrap rounded-full border border-accent/35 bg-accent-soft px-1.5 py-px text-[10px] font-semibold text-accent-ink max-[900px]:hidden">
+          {status.ufa_adapter === "antigravity" ? "AGY" : "Pi"}
+        </span>
+      ) : null}
 
       <div
         role="tooltip"
@@ -105,6 +109,14 @@ export function SchedulerTickStatus() {
               <div className="flex justify-between gap-3">
                 <dt className="text-faint">上次 tick</dt>
                 <dd className="tabular-nums">{formatTs(status.last_tick_at)}</dd>
+              </div>
+            ) : null}
+            {status.ufa_model ? (
+              <div className="flex justify-between gap-3">
+                <dt className="text-faint">UFA 引擎</dt>
+                <dd className="truncate font-mono text-[11px]">
+                  {status.ufa_adapter === "antigravity" ? "AGY" : "Pi"} · {status.ufa_model}
+                </dd>
               </div>
             ) : null}
             <div className="flex justify-between gap-3">

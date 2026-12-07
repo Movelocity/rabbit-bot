@@ -165,6 +165,7 @@ export async function resumeWithInstruction(
         text: text ? `续跑要求：${text}` : "恢复执行（未附补充要求）",
         sender: "dispatcher",
         senderName: "调度器",
+        internal: true,
         notify: false,
       });
       audit(store, opts, {
@@ -236,6 +237,7 @@ export async function interruptTask(
       text: `已中断原执行（pid=${pid ?? "（无）"}），按新要求恢复（attempt=${resumed.task.attempt}）`,
       sender: "dispatcher",
       senderName: "调度器",
+      internal: true,
       notify: false,
     });
     audit(store, opts, {

@@ -1,7 +1,7 @@
 /** 任务执行器枚举：新增执行器时先改这里，dispatch / API / 管理台共用。 */
-export type Executor = "opencode" | "mimo" | "codex" | "claude";
+export type Executor = "opencode" | "mimo" | "codex" | "claude" | "agy";
 
-export const EXECUTORS: Executor[] = ["opencode", "mimo", "codex", "claude"];
+export const EXECUTORS: Executor[] = ["opencode", "mimo", "codex", "claude", "agy"];
 
 export const DEFAULT_EXECUTOR: Executor = "opencode";
 

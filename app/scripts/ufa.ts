@@ -330,7 +330,7 @@ const HELP = [
   "   task create --goal <text> --work-dir <absPath> [--name <#短名>] [--acceptance <...>]",
   "               [--deliverable <...>] [--constraints <...>] [--files <a,b>]",
   "               [--objects <id1,id2>] [--relations <...>] [--forbidden <...>]",
-  "               [--executor <opencode|mimo|codex|claude>] [--eta <30m>] [--status <pending|pending_approval>]",
+  "               [--executor <opencode|mimo|codex|claude|agy>] [--eta <30m>] [--status <pending_approval|pending>]",
   "   task update <id> [--name <...>] [--goal <...>] [--acceptance <...>] [--deliverable <...>] [--constraints <...>]",
   "   task claim <id> [--worker <agy-wa-id>]       # Antigravity Subagent 领单并生成 WA 简报",
   "   task progress <id> --stage <st> [--note <...>]",
@@ -340,7 +340,7 @@ const HELP = [
   "   task note <id> <补充说明>",
   "   task retry <id> [--ready]",
   "   task cancel <id>",
-  "   task dispatch <id> [--by <who>]              # 交给本机外部执行器（opencode/mimo/codex/claude）后台跑",
+  "   task dispatch <id> [--by <who>]              # 交给本机外部执行器（opencode/mimo/codex/claude/agy）后台跑",
   "",
   "3. 权限审批（approval）",
   "   approval list [--status <pending|approved|rejected|timeout>] [--task-id <id>] [--limit <n>]",
@@ -591,14 +591,11 @@ async function runTaskCmd(store: Store, cfg: Config, parsed: ParsedArgs, asJson:
       if (!goal) throw new Error("create 需要 --goal");
       const workDirRaw = strFlag(parsed.flags, "work-dir", "work_dir")?.trim() || process.cwd();
       if (!path.isAbsolute(workDirRaw)) throw new Error(`work-dir 必须是绝对路径：${workDirRaw}`);
-      let st: fs.Stats;
-      try { st = fs.statSync(workDirRaw); } catch { throw new Error(`work-dir 不存在：${workDirRaw}`); }
-      if (!st.isDirectory()) throw new Error(`work-dir 不是目录：${workDirRaw}`);
 
       const executor = strFlag(parsed.flags, "executor") ?? "opencode";
       if (!isExecutor(executor)) throw new Error(`executor 只能是 ${executorChoices()}`);
 
-      const statusRaw = strFlag(parsed.flags, "status") ?? "pending";
+      const statusRaw = strFlag(parsed.flags, "status") ?? "pending_approval";
       if (!isTaskStatus(statusRaw)) throw new Error(`status 只能是 ${TASK_STATUSES.join(" / ")}`);
 
       const etaRaw = strFlag(parsed.flags, "eta");
@@ -621,6 +618,59 @@ async function runTaskCmd(store: Store, cfg: Config, parsed: ParsedArgs, asJson:
       const userId = strFlag(parsed.flags, "user") || inferDefaultUserId(store, cfg);
       const files = csvList(strFlag(parsed.flags, "files"));
       const acceptance = strFlag(parsed.flags, "acceptance") ?? "";
+      const warnNoAcceptance = !acceptance.trim()
+        ? "⚠ 提示：当前未填写 --acceptance（PM 体检会对开工无验收标准的任务亮红灯，建议开工前用 task update 补上）。"
+        : "";
+
+      // 未显式指定 --db / --doc-dir 且状态为 pending / pending_approval 时，优先走宿主机守护进程 API：
+      // 1) 由无沙盒的守护进程校验跨仓 work_dir（避免定时侧车沙盒对其他仓库报 EPERM）；
+      // 2) pending_approval 自动触发守护进程发送飞书任务审批卡。
+      if (!strFlag(parsed.flags, "db") && !docDir && (statusRaw === "pending" || statusRaw === "pending_approval")) {
+        let daemonView: ReturnType<typeof formatTask> | null = null;
+        let apiTransportErr = false;
+        try {
+          daemonView = await callDaemonApi<ReturnType<typeof formatTask>>(cfg, parsed, "POST", "/v1/tasks", {
+            user_id: userId,
+            pool_id: poolId,
+            name: strFlag(parsed.flags, "name") ?? "",
+            goal,
+            deliverable: strFlag(parsed.flags, "deliverable") ?? "",
+            constraints: strFlag(parsed.flags, "constraints") ?? "",
+            acceptance,
+            files,
+            context: { objects, relations, forbidden },
+            status: statusRaw,
+            start_at: startAt,
+            work_dir: workDirRaw,
+            executor,
+            model: strFlag(parsed.flags, "model") ?? "",
+            eta_ms: etaMs ?? undefined,
+          });
+        } catch (e) {
+          const msg = (e as Error).message || "";
+          // 网络不可达才回退直写本地库；若是参数/路径 400 错误则直接抛出
+          if (/fetch failed|ECONNREFUSED|EPERM|EACCES/i.test(msg)) {
+            apiTransportErr = true;
+          } else {
+            throw e;
+          }
+        }
+        if (daemonView && !apiTransportErr) {
+          recordEvent(store, daemonView.id, `已登记任务（status=${daemonView.status}${etaMs ? `，预计 ${formatEta(etaMs)}` : ""}）`, { relay });
+          printOut({ task: daemonView, warning: warnNoAcceptance || undefined }, asJson, () => [
+            `已创建任务 #${daemonView!.id} ${daemonView!.name} [${daemonView!.status}]`,
+            `- 工作目录：${daemonView!.work_dir}`,
+            `- 任务文档：${daemonView!.doc_path}`,
+            ...(daemonView!.projects.length ? [`- 自动/显式关联项目：${daemonView!.projects.join(", ")}`] : []),
+            ...(warnNoAcceptance ? [warnNoAcceptance] : []),
+          ].join("\n"));
+          return;
+        }
+      }
+
+      let st: fs.Stats;
+      try { st = fs.statSync(workDirRaw); } catch { throw new Error(`work-dir 不存在：${workDirRaw}`); }
+      if (!st.isDirectory()) throw new Error(`work-dir 不是目录：${workDirRaw}`);
 
       const created = createTask(store, {
         userId,
@@ -649,9 +699,6 @@ async function runTaskCmd(store: Store, cfg: Config, parsed: ParsedArgs, asJson:
       recordEvent(store, withDoc.id, `已登记任务（status=${withDoc.status}${etaMs ? `，预计 ${formatEta(etaMs)}` : ""}）`, { relay });
 
       const view = formatTask(withDoc);
-      const warnNoAcceptance = !acceptance.trim()
-        ? "⚠ 提示：当前未填写 --acceptance（PM 体检会对开工无验收标准的任务亮红灯，建议开工前用 task update 补上）。"
-        : "";
       printOut({ task: view, warning: warnNoAcceptance || undefined }, asJson, () => [
         `已创建任务 #${view.id} ${view.name} [${view.status}]`,
         `- 工作目录：${view.work_dir}`,
@@ -917,6 +964,32 @@ async function runTaskCmd(store: Store, cfg: Config, parsed: ParsedArgs, asJson:
       if (runnerAlive(task, cfg.dataDir)) throw new Error(`#${id} 已在外部执行器运行中（pid=${task.runner_pid}）`);
       if (!task.work_dir) throw new Error(`#${id} 缺少 work_dir，无法启动外部执行器`);
       const by = strFlag(parsed.flags, "by")?.trim() || AGY_SENDER;
+
+      // 优先通过宿主机守护进程启动外部执行器（使 opencode 脱离侧车沙盒运行，并由守护进程 runnerWatch 接管探活）
+      if (!strFlag(parsed.flags, "db") && !docDir) {
+        try {
+          const endpoint = task.status === "pending_approval"
+            ? `/v1/tasks/${id}/approve`
+            : `/v1/tasks/${id}/start`;
+          const startedView = await callDaemonApi<ReturnType<typeof formatTask>>(
+            cfg,
+            parsed,
+            "POST",
+            endpoint,
+            task.status === "pending_approval" ? { by } : {},
+          );
+          printOut(startedView, asJson, () =>
+            `#${id} 已由守护进程启动外部执行器 ${startedView.executor}（pid=${startedView.runner_pid ?? "未知"}，session=${startedView.session_id || "捕获中"}）`,
+          );
+          return;
+        } catch (e) {
+          const msg = (e as Error).message || "";
+          if (!/fetch failed|ECONNREFUSED|EPERM|EACCES/i.test(msg)) {
+            throw e;
+          }
+        }
+      }
+
       if (task.status === "pending_approval") {
         appendNote(store, id, `Antigravity 审批放行（by=${by}）`);
         updateTask(store, id, { status: "pending" });

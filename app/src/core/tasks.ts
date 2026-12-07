@@ -280,7 +280,12 @@ const PATCH_KEYS = [
   "exec_output_tokens", "exec_reasoning_tokens", "exec_cache_read_tokens", "exec_cache_write_tokens", "exec_cost_usd",
 ] as const;
 
-export function updateTask(store: Store, id: number, patch: TaskPatch): Task {
+export function updateTask(
+  store: Store,
+  id: number,
+  patch: TaskPatch,
+  opts: { touchUpdatedAt?: boolean } = {},
+): Task {
   if (patch.status !== undefined && !isTaskStatus(patch.status)) {
     throw new Error(`status 只能是 ${TASK_STATUSES.join(" / ")}`);
   }
@@ -291,8 +296,12 @@ export function updateTask(store: Store, id: number, patch: TaskPatch): Task {
     sets.push(`${key}=?`);
     args.push(key === "context" ? normalizeTaskContext(patch.context) : patch[key]);
   }
-  sets.push("updated_at=?");
-  args.push(Date.now(), id);
+  if (opts.touchUpdatedAt !== false) {
+    sets.push("updated_at=?");
+    args.push(Date.now());
+  }
+  if (!sets.length) return row(id, store);
+  args.push(id);
   const r = store.db.prepare(`UPDATE tasks SET ${sets.join(",")} WHERE id=?`).run(...args);
   if (r.changes === 0) throw new Error(`没有任务 #${id}`);
   return row(id, store);
@@ -341,7 +350,7 @@ export function archiveSettledTaskPools(store: Store): string[] {
       AND t.status IN ('done','failed','cancelled')
       AND NOT EXISTS (
         SELECT 1 FROM messages m
-        WHERE m.pool_id=p.pool_id AND m.from_self=0
+        WHERE m.pool_id=p.pool_id AND m.from_self=0 AND m.internal=0
           AND m.seq > COALESCE((SELECT last_seq FROM cursors c WHERE c.pool_id=p.pool_id),0)
       )`).all() as { pool_id: string }[];
   for (const r of rows) store.archivePool(r.pool_id, true);
