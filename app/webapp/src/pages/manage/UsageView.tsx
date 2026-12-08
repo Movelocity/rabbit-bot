@@ -1,16 +1,9 @@
 import { useEffect, useState } from "react";
 import { useApi } from "../../lib/api-context.tsx";
+import { cx } from "../../lib/cx.ts";
 import { formatTs, friendlyError, money, num } from "../../lib/format.ts";
 import type { UsageCall, UsageModelRow, UsagePoint, UsageStats, UsageSummary } from "../../lib/types.ts";
-import {
-  Empty,
-  Field,
-  Kpi,
-  KpiGrid,
-  Select,
-  StatusText,
-  TableWrap,
-} from "../../components/ui.tsx";
+import { Empty, StatusText } from "../../components/ui.tsx";
 
 type Bucket = "hour" | "day";
 type Range = "24h" | "7d" | "30d" | "90d";
@@ -24,7 +17,7 @@ const RANGE_MS: Record<Range, number> = {
 
 const RANGES: Record<Bucket, { value: Range; label: string }[]> = {
   hour: [
-    { value: "24h", label: "最近 24 小时" },
+    { value: "24h", label: "24 小时" },
     { value: "7d", label: "7 天" },
     { value: "30d", label: "30 天" },
   ],
@@ -35,74 +28,79 @@ const RANGES: Record<Bucket, { value: Range; label: string }[]> = {
   ],
 };
 
-function UsageChart({ series }: { series: UsagePoint[] }) {
+function fmtTok(v: number): string {
+  const n = Number(v) || 0;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+  return String(Math.round(n));
+}
+
+function StackedUsageChart({ series }: { series: UsagePoint[] }) {
   if (!series.length) {
     return (
-      <div className="mb-3 rounded-[14px] border border-border bg-surface p-2.5">
+      <div className="rounded-[13px] border border-border bg-surface p-4">
         <Empty>这个时间段还没有用量记录。</Empty>
       </div>
     );
   }
-  const W = 800;
-  const H = 240;
-  const baseY = 206;
-  const chartH = 170;
-  const n = series.length;
+
   const maxTokens = series.reduce((m, p) => Math.max(m, Number(p.tokens) || 0), 0);
-  const step = W / n;
-  const barW = Math.max(1, Math.min(48, step * 0.66));
-  const labelEvery = Math.max(1, Math.ceil(n / 8));
+  const labelEvery = Math.max(1, Math.ceil(series.length / 8));
 
   return (
-    <div className="mb-3 overflow-x-auto rounded-[14px] border border-border bg-surface px-3 py-2.5">
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        role="img"
-        aria-label="token 用量柱状图"
-        className="block h-auto w-full min-w-[520px] max-[820px]:min-w-[600px]"
-      >
-        <line
-          x1={0}
-          x2={W}
-          y1={baseY}
-          y2={baseY}
-          stroke="var(--rb-border)"
-          strokeWidth={1}
-        />
+    <div className="rounded-[13px] border border-border bg-surface p-4 shadow-[var(--rb-shadow)]">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[13px] font-semibold text-text">Token 构成</span>
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-faint">
+          <span className="inline-flex items-center gap-1.5">
+            <i className="inline-block size-2 rounded-[2px] bg-accent/30" />
+            缓存命中
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <i className="inline-block size-2 rounded-[2px] bg-accent" />
+            新增输入
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <i className="inline-block size-2 rounded-[2px] bg-muted" />
+            输出
+          </span>
+        </div>
+      </div>
+
+      <div className="flex h-[156px] items-end gap-1.5 border-b border-border px-1 pt-2">
         {series.map((p, i) => {
-          const tokens = Number(p.tokens) || 0;
-          const height = maxTokens > 0 ? (tokens / maxTokens) * chartH : 0;
-          const x = step * i + (step - barW) / 2;
-          const y = baseY - height;
+          const total = Number(p.tokens) || 0;
+          const cache = Number(p.cacheHit) || 0;
+          const miss = Number(p.cacheMiss) || 0;
+          const out = Number(p.outTokens) || 0;
+          const sumParts = cache + miss + out;
+          const heightPct = maxTokens > 0 ? Math.max(total > 0 ? 4 : 0, (total / maxTokens) * 100) : 0;
+
           return (
-            <g key={p.key}>
-              <rect
-                x={x}
-                y={y}
-                width={barW}
-                height={Math.max(0, height)}
-                fill="var(--rb-accent)"
-                opacity={0.82}
+            <div
+              key={p.key}
+              className="group flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1.5"
+              title={`${p.key} · ${num(total)} tokens (${num(cache)} 缓存 / ${num(miss)} 新增 / ${num(out)} 输出) · ${num(p.calls)} 次 · ${money(p.costUsd)}`}
+            >
+              <div
+                className="flex w-full max-w-[32px] flex-col-reverse overflow-hidden rounded-t-[4px] bg-surface2 transition-transform group-hover:scale-x-105"
+                style={{ height: `${heightPct}%` }}
               >
-                <title>
-                  {`${p.key} · ${num(tokens)} tokens · ${num(Number(p.calls) || 0)} 次 · ${money(Number(p.costUsd) || 0)}`}
-                </title>
-              </rect>
-              {i % labelEvery === 0 && (
-                <text
-                  x={step * i + step / 2}
-                  y={228}
-                  textAnchor="middle"
-                  fill="var(--rb-muted)"
-                  fontSize={10}
-                >
-                  {p.label}
-                </text>
-              )}
-            </g>
+                {sumParts > 0 ? (
+                  <>
+                    <div className="bg-accent/30" style={{ flex: cache }} />
+                    <div className="bg-accent" style={{ flex: miss }} />
+                    <div className="bg-muted" style={{ flex: out }} />
+                  </>
+                ) : null}
+              </div>
+              <span className="h-4 text-[10.5px] tabular-nums text-faint">
+                {i % labelEvery === 0 ? p.label : ""}
+              </span>
+            </div>
           );
         })}
-      </svg>
+      </div>
     </div>
   );
 }
@@ -111,53 +109,69 @@ function CallsTable({ calls }: { calls: UsageCall[] }) {
   if (!calls.length) return null;
   const sourceLabel = (source: string) =>
     source === "llm" ? "模型调用" : source === "wake" ? "历史唤醒" : source || "—";
-  const columns = [
-    "时间",
-    "来源",
-    "模型",
-    "调用",
-    "缓存命中",
-    "未命中",
-    "输出",
-    "合计",
-    "成本",
-  ];
   return (
-    <div className="overflow-x-auto rounded-[14px] border border-border bg-surface">
-      <table className="w-full border-collapse text-[13px] max-[820px]:text-xs">
-        <thead>
-          <tr>
-            {columns.map((label) => (
-              <th
-                key={label}
-                className="whitespace-nowrap border-b border-border bg-surface2 px-3 py-2 text-left text-xs font-semibold text-muted"
-              >
-                {label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {calls.map((c, i) => (
-            <tr key={i} className="[&:not(:last-child)>td]:border-b [&:not(:last-child)>td]:border-border">
-              <td className="whitespace-nowrap px-3 py-2">{c.ts_local || formatTs(c.ts)}</td>
-              <td className="whitespace-nowrap px-3 py-2">{sourceLabel(c.source)}</td>
-              <td className="whitespace-nowrap px-3 py-2">{c.model || "—"}</td>
-              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{num(c.calls)}</td>
-              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{num(c.cacheHit)}</td>
-              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{num(c.cacheMiss)}</td>
-              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{num(c.outTokens)}</td>
-              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{num(c.totalTokens)}</td>
-              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{money(c.costUsd)}</td>
+    <div className="rounded-[13px] border border-border bg-surface p-4 shadow-[var(--rb-shadow)]">
+      <div className="mb-2.5 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-faint">
+        最近调用明细
+      </div>
+      <div className="rb-thin-scroll overflow-x-auto">
+        <table className="w-full border-collapse text-[12.5px]">
+          <thead>
+            <tr className="border-b border-border text-left text-[11px] font-semibold text-faint">
+              <th className="px-2.5 py-2">时间</th>
+              <th className="px-2.5 py-2">来源</th>
+              <th className="px-2.5 py-2">模型</th>
+              <th className="px-2.5 py-2 text-right">调用</th>
+              <th className="px-2.5 py-2 text-right">缓存</th>
+              <th className="px-2.5 py-2 text-right">新增</th>
+              <th className="px-2.5 py-2 text-right">输出</th>
+              <th className="px-2.5 py-2 text-right">成本</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {calls.slice(0, 60).map((c, i) => (
+              <tr
+                key={i}
+                className="border-b border-border/70 transition-colors last:border-b-0 hover:bg-surface2/60"
+              >
+                <td className="whitespace-nowrap px-2.5 py-2 tabular-nums text-muted">
+                  {c.ts_local || formatTs(c.ts)}
+                </td>
+                <td className="whitespace-nowrap px-2.5 py-2 text-muted">{sourceLabel(c.source)}</td>
+                <td className="whitespace-nowrap px-2.5 py-2 font-mono text-[11.5px] text-text">
+                  {c.model || "—"}
+                </td>
+                <td className="whitespace-nowrap px-2.5 py-2 text-right tabular-nums text-muted">
+                  {num(c.calls)}
+                </td>
+                <td className="whitespace-nowrap px-2.5 py-2 text-right tabular-nums text-muted">
+                  {fmtTok(c.cacheHit)}
+                </td>
+                <td className="whitespace-nowrap px-2.5 py-2 text-right tabular-nums text-muted">
+                  {fmtTok(c.cacheMiss)}
+                </td>
+                <td className="whitespace-nowrap px-2.5 py-2 text-right tabular-nums text-muted">
+                  {fmtTok(c.outTokens)}
+                </td>
+                <td className="whitespace-nowrap px-2.5 py-2 text-right font-medium tabular-nums text-text">
+                  {money(c.costUsd)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
 
-export function UsageView({ reloadSignal }: { reloadSignal: number }) {
+export function UsageView({
+  reloadSignal,
+  onOpenLogs,
+}: {
+  reloadSignal: number;
+  onOpenLogs?: () => void;
+}) {
   const request = useApi();
   const [bucket, setBucket] = useState<Bucket>("hour");
   const [range, setRange] = useState<Range>("24h");
@@ -175,21 +189,15 @@ export function UsageView({ reloadSignal }: { reloadSignal: number }) {
     (async () => {
       try {
         const [stats, detail] = await Promise.all([
-          request<UsageStats>(
-            `/v1/usage?bucket=${bucket}&from=${from}&to=${to}`,
-          ),
-          request<{ calls: UsageCall[] }>(
-            `/v1/usage/calls?from=${from}&to=${to}&limit=200`,
-          ),
+          request<UsageStats>(`/v1/usage?bucket=${bucket}&from=${from}&to=${to}`),
+          request<{ calls: UsageCall[] }>(`/v1/usage/calls?from=${from}&to=${to}&limit=200`),
         ]);
         if (cancelled) return;
         setSummary(stats.summary);
         setSeries(stats.series || []);
         setByModel(stats.by_model || []);
         setCalls(detail.calls || []);
-        setStatus({
-          text: `共 ${num(stats.summary.calls)} 次调用 · 明细显示最近 ${detail.calls?.length ?? 0} 条 · 更新 ${new Date().toLocaleTimeString("zh-CN")}`,
-        });
+        setStatus({ text: "" });
       } catch (e) {
         if (cancelled) return;
         setStatus({ text: `加载失败：${friendlyError(e)}`, error: true });
@@ -200,101 +208,160 @@ export function UsageView({ reloadSignal }: { reloadSignal: number }) {
     };
   }, [bucket, range, reloadSignal, request]);
 
-  const cards: [string, string][] = summary
-    ? [
-        ["总 token", num(summary.tokens)],
-        ["调用次数", num(summary.calls)],
-        ["成本", money(summary.costUsd)],
-        ["缓存命中率", `${(Number(summary.hitRate || 0) * 100).toFixed(1)}%`],
-      ]
-    : [];
-
-  const modelRows = byModel;
+  const totalModelTokens = byModel.reduce((s, r) => s + (Number(r.totalTokens) || 0), 0);
 
   return (
-    <>
-      <div className="my-3 flex flex-wrap items-end gap-3">
-        <Field label="粒度" compact>
-          <Select
-            value={bucket}
-            onValueChange={(value) => {
-              const next: Bucket = value === "day" ? "day" : "hour";
-              setBucket(next);
-              if (!RANGES[next].some((r) => r.value === range)) {
-                setRange(RANGES[next][0].value);
-              }
-            }}
-            options={[
-              { value: "hour", label: "按小时" },
-              { value: "day", label: "按天" },
-            ]}
-          />
-        </Field>
-        <Field label="范围" compact>
-          <Select
-            value={range}
-            onValueChange={(value) => setRange(value as Range)}
-            options={RANGES[bucket].map((r) => ({ value: r.value, label: r.label }))}
-          />
-        </Field>
+    <div className="space-y-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-[9px] border border-border bg-surface2 p-0.5">
+            {(
+              [
+                ["hour", "按小时"],
+                ["day", "按天"],
+              ] as const
+            ).map(([b, lbl]) => (
+              <button
+                key={b}
+                type="button"
+                onClick={() => {
+                  setBucket(b);
+                  if (!RANGES[b].some((r) => r.value === range)) {
+                    setRange(RANGES[b][0].value);
+                  }
+                }}
+                className={cx(
+                  "rounded-[7px] px-2.5 py-1 text-[12px] transition",
+                  bucket === b
+                    ? "bg-surface font-semibold text-text shadow-xs"
+                    : "text-faint hover:text-muted",
+                )}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {RANGES[bucket].map((r) => (
+              <button
+                key={r.value}
+                type="button"
+                aria-pressed={range === r.value}
+                onClick={() => setRange(r.value)}
+                className={cx(
+                  "rounded-[8px] border px-2.5 py-1 text-[12px] transition",
+                  range === r.value
+                    ? "border-text bg-text font-medium text-bg"
+                    : "border-border bg-surface text-faint hover:border-line-strong hover:text-muted",
+                )}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {onOpenLogs ? (
+          <button
+            type="button"
+            onClick={onOpenLogs}
+            className="rounded-[8px] border border-line-strong bg-surface px-3 py-1 text-[12px] font-medium text-muted transition hover:bg-surface2 hover:text-text"
+          >
+            模型日志 →
+          </button>
+        ) : null}
       </div>
 
-      <KpiGrid>
-        {cards.map(([label, value], index) => (
-          <Kpi
-            key={label}
-            label={label}
-            value={value}
-            tone={index === 0 ? "accent" : "default"}
-            note={index === 0 ? "当前区间" : undefined}
-          />
-        ))}
-      </KpiGrid>
+      {status.text ? <StatusText text={status.text} error={status.error} /> : null}
 
-      <UsageChart series={series} />
-
-      {modelRows.length ? (
-        <div className="mb-3">
-          <div className="mb-1.5 text-[13px] font-semibold">按模型（当前区间全量）</div>
-          <TableWrap>
-            <table className="w-full border-collapse text-[12.5px]">
-              <thead>
-                <tr>
-                  {["模型", "token", "调用", "费用"].map((label) => (
-                    <th
-                      key={label}
-                      className="whitespace-nowrap border-b border-border bg-surface2 px-2.5 py-2 text-left text-[10.5px] font-semibold uppercase tracking-[0.05em] text-muted"
-                    >
-                      {label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {modelRows.map((row) => (
-                  <tr key={row.model} className="hover:bg-accent-soft/30">
-                    <td className="whitespace-nowrap border-b border-border px-2.5 py-2 font-mono text-[11.5px]">
-                      {row.model || "—"}
-                    </td>
-                    <td className="whitespace-nowrap border-b border-border px-2.5 py-2 text-right tabular-nums">
-                      {num(row.totalTokens)}
-                    </td>
-                    <td className="whitespace-nowrap border-b border-border px-2.5 py-2 text-right tabular-nums">
-                      {num(row.calls)}
-                    </td>
-                    <td className="whitespace-nowrap border-b border-border px-2.5 py-2 text-right tabular-nums">
-                      {money(row.costUsd)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </TableWrap>
+      {summary ? (
+        <div className="grid grid-cols-4 gap-2.5 max-[820px]:grid-cols-2">
+          <div className="rounded-[12px] border border-border bg-surface px-3.5 py-3 shadow-[var(--rb-shadow)]">
+            <span className="block text-[11.5px] text-faint">总 Token</span>
+            <b className="mt-1 block text-[22px] font-semibold tabular-nums text-text">
+              {fmtTok(summary.tokens)}
+            </b>
+            <em className="text-[11px] not-italic text-faint">
+              输入 {fmtTok(summary.cacheHit + summary.cacheMiss)} · 输出 {fmtTok(summary.outTokens)}
+            </em>
+          </div>
+          <div className="rounded-[12px] border border-border bg-surface px-3.5 py-3 shadow-[var(--rb-shadow)]">
+            <span className="block text-[11.5px] text-faint">估算费用</span>
+            <b className="mt-1 block text-[22px] font-semibold tabular-nums text-text">
+              {money(summary.costUsd)}
+            </b>
+            <em className="text-[11px] not-italic text-faint">当前区间累计</em>
+          </div>
+          <div className="rounded-[12px] border border-border bg-surface px-3.5 py-3 shadow-[var(--rb-shadow)]">
+            <span className="block text-[11.5px] text-faint">调用次数</span>
+            <b className="mt-1 block text-[22px] font-semibold tabular-nums text-text">
+              {num(summary.calls)} 次
+            </b>
+            <em className="text-[11px] not-italic text-faint">LLM 实际唤醒</em>
+          </div>
+          <div className="rounded-[12px] border border-border bg-surface px-3.5 py-3 shadow-[var(--rb-shadow)]">
+            <span className="block text-[11.5px] text-faint">缓存命中率</span>
+            <b className="mt-1 block text-[22px] font-semibold tabular-nums text-text">
+              {(Number(summary.hitRate || 0) * 100).toFixed(1)}%
+            </b>
+            <em className="text-[11px] not-italic text-faint">命中 {fmtTok(summary.cacheHit)}</em>
+          </div>
         </div>
       ) : null}
 
-      <CallsTable calls={calls} />
-      <StatusText text={status.text} error={status.error} />
-    </>
+      <div className="grid items-start gap-3.5 min-[1000px]:grid-cols-[minmax(0,1.25fr)_minmax(280px,0.75fr)]">
+        <div className="min-w-0 space-y-3.5">
+          <StackedUsageChart series={series} />
+          <CallsTable calls={calls} />
+        </div>
+
+        <div className="rounded-[13px] border border-border bg-surface p-4 shadow-[var(--rb-shadow)]">
+          <div className="mb-3 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-faint">
+            按模型
+          </div>
+          {!byModel.length ? (
+            <Empty>暂无模型分摊数据。</Empty>
+          ) : (
+            <div className="space-y-2.5">
+              {byModel.map((row) => {
+                const ratio =
+                  totalModelTokens > 0
+                    ? Math.round(((Number(row.totalTokens) || 0) / totalModelTokens) * 100)
+                    : 0;
+                const rowHit =
+                  row.cacheHit + row.cacheMiss > 0
+                    ? Math.round((row.cacheHit / (row.cacheHit + row.cacheMiss)) * 100)
+                    : 0;
+                return (
+                  <div
+                    key={row.model}
+                    className="rounded-[10px] border border-border bg-surface2/60 p-3"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <code className="truncate font-mono text-[12px] font-semibold text-text">
+                        {row.model || "—"}
+                      </code>
+                      <b className="flex-none text-[13px] tabular-nums text-text">
+                        {money(row.costUsd)}
+                      </b>
+                    </div>
+                    <div className="mt-1 text-[11.5px] tabular-nums text-faint">
+                      {fmtTok(row.totalTokens)} · {num(row.calls)} 次 · 缓存 {rowHit}%
+                    </div>
+                    <div className="mt-2 h-[5px] overflow-hidden rounded-full bg-surface3">
+                      <div
+                        className="h-full rounded-full bg-accent"
+                        style={{ width: `${Math.max(3, ratio)}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }

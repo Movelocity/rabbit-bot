@@ -237,17 +237,18 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
               )}
             >
               <div className="flex w-full items-center justify-between gap-2">
-                <span className="text-[13px] font-semibold text-text">Antigravity 适配（agy -p）</span>
+                <span className="text-[13px] font-semibold text-text">Antigravity CLI</span>
                 <Badge variant={currentAdapter === "antigravity" ? "done" : "default"}>
                   {switchingAdapter === "antigravity"
                     ? "切换中…"
                     : currentAdapter === "antigravity"
-                      ? "当前使用"
-                      : "点击切换"}
+                      ? "当前"
+                      : "切换"}
                 </Badge>
               </div>
-              <span className="text-[11.5px] leading-relaxed text-muted">
-                通过本机官方 <code className="font-mono">agy -p</code> 无头唤醒并桥接 UFA 工具，合规消耗 Antigravity 订阅配额（默认 Gemini 4 Carbon）。
+              <span className="font-mono text-[11.5px] text-muted">
+                {agy?.available ? `agy ${agy.version}` : "agy -p"}
+                {data?.lastAgy ? ` · ${data.lastAgy}` : ""}
               </span>
             </button>
 
@@ -263,17 +264,17 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
               )}
             >
               <div className="flex w-full items-center justify-between gap-2">
-                <span className="text-[13px] font-semibold text-text">Pi 内置引擎（API 直连）</span>
+                <span className="text-[13px] font-semibold text-text">Pi 内置引擎</span>
                 <Badge variant={currentAdapter === "pi" ? "done" : "default"}>
                   {switchingAdapter === "pi"
                     ? "切换中…"
                     : currentAdapter === "pi"
-                      ? "当前使用"
-                      : "点击切换"}
+                      ? "当前"
+                      : "切换"}
                 </Badge>
               </div>
-              <span className="text-[11.5px] leading-relaxed text-muted">
-                进程内直接运行 <code className="font-mono">pi-coding-agent</code> 会话，使用环境变量配置的 DeepSeek / OpenRouter 等 API Key。
+              <span className="font-mono text-[11.5px] text-muted">
+                pi-coding-agent{data?.lastPi ? ` · ${data.lastPi.provider}/${data.lastPi.model}` : ""}
               </span>
             </button>
           </div>
@@ -340,9 +341,6 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
             </div>
           )}
         </CardBody>
-        <CardMeta className="px-4 pb-4">
-          <span>直接切换到任意模型也会自动切到对应的 UFA 适配引擎（antigravity 或 Pi）。</span>
-        </CardMeta>
       </Card>
 
       <Card className="mt-2.5">

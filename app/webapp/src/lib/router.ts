@@ -2,51 +2,50 @@ export const TABS = [
   "overview",
   "chat",
   "work",
-  "approvals",
-  "memories",
-  "manage",
+  "obs",
+  "settings",
 ] as const;
 export type Tab = (typeof TABS)[number];
 
-export const MANAGE_VIEWS = [
-  "usage",
-  "task-stats",
-  "llm-logs",
-  "bots",
+export const OBS_VIEWS = ["usage", "logs"] as const;
+export type ObsView = (typeof OBS_VIEWS)[number];
+
+export const SETTINGS_VIEWS = [
   "models",
-  "persona",
-  "settings",
-  "schedules",
-  "executors",
-  "users",
+  "memories",
+  "graph",
   "skills",
   "work-memory",
+  "bots",
+  "schedules",
+  "settings",
+  "approvals",
+  "reads",
+  "executors",
+  "persona",
+  "users",
+  "task-stats",
 ] as const;
-export type ManageView = (typeof MANAGE_VIEWS)[number];
+export type SettingsView = (typeof SETTINGS_VIEWS)[number];
 
 export type WorkView = "tasks" | "outputs" | "project";
-export type ApprovalView = "pending" | "reads";
-export type MemoryView = "entries" | "graph";
 
 export type Route =
   | { tab: "overview" }
   | { tab: "chat" }
   | { tab: "work"; view: WorkView; slug?: string; path?: string; task?: number }
-  | { tab: "approvals"; view: ApprovalView; id?: number }
-  | { tab: "memories"; view: MemoryView }
-  | { tab: "manage"; view: ManageView; bot?: string };
+  | { tab: "obs"; view: ObsView }
+  | { tab: "settings"; view: SettingsView; bot?: string; id?: number };
 
-const LEGACY_MANAGE_TABS = new Set<string>([
+const LEGACY_SETTINGS_TABS = new Set<string>([
   "users",
   "persona",
   "schedules",
-  "settings",
-  "usage",
   "task-stats",
   "skills",
 ]);
 
-const MANAGE_VIEW_SET = new Set<string>(MANAGE_VIEWS);
+const SETTINGS_VIEW_SET = new Set<string>(SETTINGS_VIEWS);
 
 function positiveInt(raw: string | null): number | undefined {
   if (raw === null) return undefined;
@@ -56,8 +55,8 @@ function positiveInt(raw: string | null): number | undefined {
   return Number.isInteger(n) && n > 0 ? n : undefined;
 }
 
-function isManageView(value: string | null): value is ManageView {
-  return value !== null && MANAGE_VIEW_SET.has(value);
+function isSettingsView(value: string | null): value is SettingsView {
+  return value !== null && SETTINGS_VIEW_SET.has(value);
 }
 
 function projectSlugFromScope(scope: string | null): string | undefined {
@@ -125,12 +124,6 @@ function parseWork(
       ? { tab: "work", view: workView, slug, task }
       : { tab: "work", view: workView, slug };
   }
-  if (workView === "project") {
-    // 缺 slug 降级为 tasks
-    return task !== undefined
-      ? { tab: "work", view: "tasks", task }
-      : { tab: "work", view: "tasks" };
-  }
   return task !== undefined
     ? { tab: "work", view: "tasks", task }
     : { tab: "work", view: "tasks" };
@@ -143,12 +136,17 @@ export function parseRoute(search: string): Route {
   const scope = params.get("scope");
   const path = params.get("path");
 
-  if (tab !== null && LEGACY_MANAGE_TABS.has(tab)) {
-    return { tab: "manage", view: tab as ManageView };
+  if (tab === "usage") return { tab: "obs", view: "usage" };
+  if (tab === "obs") {
+    return { tab: "obs", view: view === "logs" ? "logs" : "usage" };
+  }
+
+  if (tab !== null && LEGACY_SETTINGS_TABS.has(tab)) {
+    return { tab: "settings", view: tab as SettingsView };
   }
 
   if (tab === "business" || (tab === "manage" && view === "business")) {
-    return { tab: "memories", view: "graph" };
+    return { tab: "settings", view: "graph" };
   }
 
   if (tab === "tasks" || tab === "plans" || tab === "projects") {
@@ -166,31 +164,43 @@ export function parseRoute(search: string): Route {
   }
 
   if (tab === "approvals") {
-    let approvalView: ApprovalView = "pending";
-    if (scope === "log" || scope === "rules") approvalView = "reads";
-    else if (scope === null) {
-      if (view === "reads") approvalView = "reads";
-    }
-    if (approvalView === "reads") return { tab: "approvals", view: "reads" };
+    const isReads = scope === "log" || scope === "rules" || (scope === null && view === "reads");
+    if (isReads) return { tab: "settings", view: "reads" };
     const id = positiveInt(params.get("id"));
     return id !== undefined
-      ? { tab: "approvals", view: "pending", id }
-      : { tab: "approvals", view: "pending" };
+      ? { tab: "settings", view: "approvals", id }
+      : { tab: "settings", view: "approvals" };
   }
 
   if (tab === "memories") {
-    return { tab: "memories", view: view === "graph" ? "graph" : "entries" };
+    return { tab: "settings", view: view === "graph" ? "graph" : "memories" };
   }
 
   if (tab === "manage") {
-    // 旧链接：飞书对接页现在是机器人列表里的详情
-    if (view === "feishu") return { tab: "manage", view: "bots", bot: "feishu" };
-    const manageView = isManageView(view) ? view : "usage";
-    if (manageView === "bots") {
+    if (view === "usage" || view === null) return { tab: "obs", view: "usage" };
+    if (view === "llm-logs") return { tab: "obs", view: "logs" };
+    if (view === "feishu") return { tab: "settings", view: "bots", bot: "feishu" };
+    const sv = isSettingsView(view) ? view : "models";
+    if (sv === "bots") {
       const bot = params.get("bot")?.trim();
-      return bot ? { tab: "manage", view: "bots", bot } : { tab: "manage", view: "bots" };
+      return bot ? { tab: "settings", view: "bots", bot } : { tab: "settings", view: "bots" };
     }
-    return { tab: "manage", view: manageView };
+    return { tab: "settings", view: sv };
+  }
+
+  if (tab === "settings") {
+    const sv = isSettingsView(view) ? view : "models";
+    if (sv === "bots") {
+      const bot = params.get("bot")?.trim();
+      return bot ? { tab: "settings", view: "bots", bot } : { tab: "settings", view: "bots" };
+    }
+    if (sv === "approvals") {
+      const id = positiveInt(params.get("id"));
+      return id !== undefined
+        ? { tab: "settings", view: "approvals", id }
+        : { tab: "settings", view: "approvals" };
+    }
+    return { tab: "settings", view: sv };
   }
 
   if (tab === "chat") return { tab: "chat" };
@@ -216,24 +226,20 @@ export function formatRoute(route: Route): string {
       }
       break;
     }
-    case "approvals": {
+    case "obs":
       params.set("view", route.view);
+      break;
+    case "settings":
+      params.set("view", route.view);
+      if (route.view === "bots" && route.bot) params.set("bot", route.bot);
       if (
-        route.view === "pending" &&
+        route.view === "approvals" &&
         route.id !== undefined &&
         Number.isInteger(route.id) &&
         route.id > 0
       ) {
         params.set("id", String(route.id));
       }
-      break;
-    }
-    case "memories":
-      params.set("view", route.view);
-      break;
-    case "manage":
-      params.set("view", route.view);
-      if (route.view === "bots" && route.bot) params.set("bot", route.bot);
       break;
     default:
       break;
@@ -254,17 +260,13 @@ export function sameRoute(a: Route, b: Route): boolean {
         a.task === other.task
       );
     }
-    case "approvals": {
-      const other = b as Extract<Route, { tab: "approvals" }>;
-      return a.view === other.view && a.id === other.id;
-    }
-    case "memories": {
-      const other = b as Extract<Route, { tab: "memories" }>;
+    case "obs": {
+      const other = b as Extract<Route, { tab: "obs" }>;
       return a.view === other.view;
     }
-    case "manage": {
-      const other = b as Extract<Route, { tab: "manage" }>;
-      return a.view === other.view && a.bot === other.bot;
+    case "settings": {
+      const other = b as Extract<Route, { tab: "settings" }>;
+      return a.view === other.view && a.bot === other.bot && a.id === other.id;
     }
     default:
       return true;

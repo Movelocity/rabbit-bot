@@ -1,59 +1,98 @@
 @import "tailwindcss";
 
-:root {
-  --rb-bg: #ffffff;
-  --rb-surface: #ffffff;
-  --rb-surface-2: #f4f7f5;
-  --rb-surface-3: #e9efec;
-  --rb-border: #e1e8e4;
-  --rb-line-strong: #cbd8d1;
-  --rb-text: #14211c;
-  --rb-muted: #5f746b;
-  --rb-faint: #84978e;
-  --rb-accent: #0b6f60;
-  --rb-accent-ink: #064e44;
-  --rb-accent-soft: #e2f3ee;
-  --rb-ok: #2f7d54;
-  --rb-ok-soft: #e3f1e9;
-  --rb-bad: #b3403a;
-  --rb-rose: #b3403a;
-  --rb-rose-soft: #fae9e6;
-  --rb-amber: #96610f;
-  --rb-amber-soft: #f8efd9;
-  --rb-clay: #a65a33;
-  --rb-clay-soft: #f7e9df;
-  --rb-self: #e2f3ee;
-  --rb-shadow: 0 1px 2px rgba(20, 33, 28, 0.05), 0 10px 30px -24px rgba(20, 33, 28, 0.4);
+:root,
+html[data-theme="light"] {
+  color-scheme: light;
+  --rb-bg: #F3F4F7;
+  --rb-canvas: #FAFBFD;
+  --rb-surface: #FFFFFF;
+  --rb-surface-2: #EEF0F5;
+  --rb-surface-3: #E3E6EE;
+  --rb-border: #E3E6EE;
+  --rb-line-strong: #CBD1DF;
+  --rb-text: #11141C;
+  --rb-muted: #464E5F;
+  --rb-faint: #6D7587;
+  --rb-accent: #3A56D4;
+  --rb-accent-ink: #273FA8;
+  --rb-accent-soft: #EEF1FD;
+  --rb-accent-line: #CAD5FA;
+  --rb-ok: #158055;
+  --rb-ok-soft: #E8F7F0;
+  --rb-bad: #C93B3E;
+  --rb-rose: #C93B3E;
+  --rb-rose-soft: #FCECEC;
+  --rb-amber: #B56118;
+  --rb-amber-soft: #FDF3E8;
+  --rb-clay: #B56118;
+  --rb-clay-soft: #FDF3E8;
+  --rb-self: #EEF1FD;
+  --rb-inset: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --rb-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 20px -12px rgba(15, 23, 42, 0.07);
   --rb-serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
   --rb-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
-    --rb-bg: #0d1219;
-    --rb-surface: #111923;
-    --rb-surface-2: #17202d;
-    --rb-surface-3: #1d293a;
-    --rb-border: #233145;
-    --rb-line-strong: #2f425c;
-    --rb-text: #f4f7fa;
-    --rb-muted: #aab6c6;
-    --rb-faint: #8793a3;
-    --rb-accent: #5fc9b6;
-    --rb-accent-ink: #8ee0d1;
-    --rb-accent-soft: #173c35;
-    --rb-ok: #66c48d;
-    --rb-ok-soft: #1b3527;
-    --rb-bad: #f08a82;
-    --rb-rose: #f08a82;
-    --rb-rose-soft: #3d2523;
-    --rb-amber: #e0b15e;
-    --rb-amber-soft: #3a311f;
-    --rb-clay: #e0a07d;
-    --rb-clay-soft: #3a2a22;
-    --rb-self: #173c35;
-    --rb-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 10px 30px -24px rgba(0, 0, 0, 0.8);
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --rb-bg: #090A0D;
+    --rb-canvas: #0D0F14;
+    --rb-surface: #12151C;
+    --rb-surface-2: #181C25;
+    --rb-surface-3: #1F2430;
+    --rb-border: #1F2430;
+    --rb-line-strong: #2C3344;
+    --rb-text: #F0F2F6;
+    --rb-muted: #A2AAB9;
+    --rb-faint: #6D7688;
+    --rb-accent: #738AF8;
+    --rb-accent-ink: #A3B3FF;
+    --rb-accent-soft: rgba(115, 138, 248, 0.12);
+    --rb-accent-line: rgba(115, 138, 248, 0.26);
+    --rb-ok: #46C288;
+    --rb-ok-soft: rgba(70, 194, 136, 0.12);
+    --rb-bad: #EE6D70;
+    --rb-rose: #EE6D70;
+    --rb-rose-soft: rgba(238, 109, 112, 0.12);
+    --rb-amber: #E09B56;
+    --rb-amber-soft: rgba(224, 155, 86, 0.11);
+    --rb-clay: #E09B56;
+    --rb-clay-soft: rgba(224, 155, 86, 0.11);
+    --rb-self: #161A23;
+    --rb-inset: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    --rb-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 10px 26px -14px rgba(0, 0, 0, 0.5);
   }
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --rb-bg: #090A0D;
+  --rb-canvas: #0D0F14;
+  --rb-surface: #12151C;
+  --rb-surface-2: #181C25;
+  --rb-surface-3: #1F2430;
+  --rb-border: #1F2430;
+  --rb-line-strong: #2C3344;
+  --rb-text: #F0F2F6;
+  --rb-muted: #A2AAB9;
+  --rb-faint: #6D7688;
+  --rb-accent: #738AF8;
+  --rb-accent-ink: #A3B3FF;
+  --rb-accent-soft: rgba(115, 138, 248, 0.12);
+  --rb-accent-line: rgba(115, 138, 248, 0.26);
+  --rb-ok: #46C288;
+  --rb-ok-soft: rgba(70, 194, 136, 0.12);
+  --rb-bad: #EE6D70;
+  --rb-rose: #EE6D70;
+  --rb-rose-soft: rgba(238, 109, 112, 0.12);
+  --rb-amber: #E09B56;
+  --rb-amber-soft: rgba(224, 155, 86, 0.11);
+  --rb-clay: #E09B56;
+  --rb-clay-soft: rgba(224, 155, 86, 0.11);
+  --rb-self: #161A23;
+  --rb-inset: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --rb-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 10px 26px -14px rgba(0, 0, 0, 0.5);
 }
 
 @theme inline {

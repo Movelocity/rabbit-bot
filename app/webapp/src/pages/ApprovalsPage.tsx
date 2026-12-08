@@ -31,14 +31,16 @@ const STATUS_TABS: { value: StatusFilter; label: string }[] = [
 export function ApprovalsPage({
   reloadSignal,
   onOpenTask,
+  embedded = false,
 }: {
   reloadSignal: number;
   onOpenTask?: (taskId: number) => void;
+  embedded?: boolean;
 }) {
   const request = useApi();
   const { route, navigate } = useRoute();
-  const view = route.tab === "approvals" ? route.view : "pending";
-  const routeId = route.tab === "approvals" ? route.id : undefined;
+  const view = route.tab === "settings" && route.view === "reads" ? "reads" : "pending";
+  const routeId = route.tab === "settings" && route.view === "approvals" ? route.id : undefined;
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("pending");
   const [rows, setRows] = useState<Approval[]>([]);
@@ -131,30 +133,34 @@ export function ApprovalsPage({
 
   return (
     <Page>
-      <div className="mb-3.5 flex flex-wrap items-center gap-2">
-        <Segmented
-          value={view}
-          onChange={(next) => navigate({ tab: "approvals", view: next })}
-          label="权限视图"
-          options={[
-            {
-              value: "pending",
-              label: counts.pending ? `审批（${counts.pending} 待处理）` : "审批",
-            },
-            { value: "reads", label: "读取记录" },
-          ]}
-        />
-        {view === "reads" ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="ml-auto"
-            onClick={() => setDrawerOpen(true)}
-          >
-            白名单与规则
-          </Button>
-        ) : null}
-      </div>
+      {!embedded ? (
+        <div className="mb-3.5 flex flex-wrap items-center gap-2">
+          <Segmented
+            value={view}
+            onChange={(next) =>
+              navigate({ tab: "settings", view: next === "reads" ? "reads" : "approvals" })
+            }
+            label="权限视图"
+            options={[
+              {
+                value: "pending",
+                label: counts.pending ? `审批（${counts.pending} 待处理）` : "审批",
+              },
+              { value: "reads", label: "读取记录" },
+            ]}
+          />
+          {view === "reads" ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="ml-auto"
+              onClick={() => setDrawerOpen(true)}
+            >
+              白名单与规则
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       {view === "reads" && (
         <>
@@ -218,7 +224,7 @@ export function ApprovalsPage({
                   )}
                   onClick={() =>
                     navigate(
-                      { tab: "approvals", view: "pending", id: row.id },
+                      { tab: "settings", view: "approvals", id: row.id },
                       { replace: true },
                     )
                   }
