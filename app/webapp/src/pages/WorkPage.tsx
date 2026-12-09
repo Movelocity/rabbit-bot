@@ -64,6 +64,9 @@ export function WorkPage({ reloadSignal }: { reloadSignal: number }) {
   const [loaded, setLoaded] = useState(false);
   const [treeLoading, setTreeLoading] = useState(true);
   const [status, setStatus] = useState<{ text: string; error?: boolean }>({ text: "" });
+  const [boardViewMode, setBoardViewMode] = useState<"board" | "list">(() =>
+    window.localStorage.getItem("rb.work.view") === "list" ? "list" : "board",
+  );
 
   const loadTasks = useCallback(
     async (silent: boolean) => {
@@ -277,25 +280,29 @@ export function WorkPage({ reloadSignal }: { reloadSignal: number }) {
       );
     } else {
       body = (
-        <>
-          <WorkHead
-            title="全部任务"
-            sub="按状态扫任务；点卡片进入任务详情，审批不离开工作台。"
-          />
-          <TaskBoard
-            tasks={tasks}
-            projects={projectsBySlug}
-            outputCounts={outputCounts}
-            executors={executors}
-            activeTaskId={null}
-            emptyHint={loaded ? "没有任务。" : "加载中…"}
-            onOpenTask={(id) => openTask(id)}
-          />
-        </>
+        <TaskBoard
+          tasks={tasks}
+          projects={projectsBySlug}
+          outputCounts={outputCounts}
+          executors={executors}
+          activeTaskId={null}
+          fillHeight
+          emptyHint={loaded ? "没有任务。" : "加载中…"}
+          onOpenTask={(id) => openTask(id)}
+          onViewModeChange={setBoardViewMode}
+        />
       );
     }
+    const isBoardViewport = view === "tasks" && taskId === undefined && boardViewMode === "board";
     main = (
-      <div className="rb-thin-scroll h-full overflow-y-auto px-[clamp(16px,3vw,36px)] pb-16 pt-5 max-[820px]:px-3.5 max-[820px]:pt-3.5">
+      <div
+        className={cx(
+          "rb-thin-scroll h-full px-[clamp(16px,3vw,36px)] pt-4 max-[820px]:px-3.5 max-[820px]:pt-3.5",
+          isBoardViewport
+            ? "flex min-h-0 flex-col overflow-hidden pb-4 max-[820px]:block max-[820px]:overflow-y-auto max-[820px]:pb-16"
+            : "overflow-y-auto pb-16",
+        )}
+      >
         {status.text ? <StatusText text={status.text} error={status.error} /> : null}
         {body}
       </div>
@@ -351,15 +358,6 @@ export function WorkPage({ reloadSignal }: { reloadSignal: number }) {
       </SideNav>
 
       <main className="min-h-0 min-w-0 flex-1 bg-bg">{main}</main>
-    </div>
-  );
-}
-
-function WorkHead({ title, sub }: { title: string; sub: string }) {
-  return (
-    <div className="mb-3.5">
-      <h1 className="rb-display m-0 mt-1 text-[23px] leading-[1.15]">{title}</h1>
-      <p className="mt-1 max-w-[62ch] text-[12.5px] leading-relaxed text-muted">{sub}</p>
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { useApi } from "../lib/api-context.tsx";
 import { cx } from "../lib/cx.ts";
 import { friendlyError } from "../lib/format.ts";
 import type { ModelChoice, ModelSettings, ModelSettingsResponse, UfaAdapter } from "../lib/types.ts";
+import { recordRecentModel } from "../lib/recent-models.ts";
 
 const adapterOf = (provider?: string): UfaAdapter =>
   String(provider ?? "").trim().toLowerCase() === "antigravity" ? "antigravity" : "pi";
@@ -75,6 +76,7 @@ export function ModelSwitcherCapsule({
             }
           : prev,
       );
+      recordRecentModel({ provider: saved.provider, model: saved.model });
       window.dispatchEvent(new Event("rabbit-bot:scheduler-changed"));
       setNote(`已切至 ${target === "antigravity" ? "Antigravity CLI" : "Pi 引擎"}`);
     } catch (e) {
@@ -105,6 +107,11 @@ export function ModelSwitcherCapsule({
             }
           : prev,
       );
+      recordRecentModel({
+        provider: saved.provider,
+        model: saved.model,
+        name: choice.label,
+      });
       window.dispatchEvent(new Event("rabbit-bot:scheduler-changed"));
       setNote(`主模型已切至 ${saved.model}`);
     } catch (e) {

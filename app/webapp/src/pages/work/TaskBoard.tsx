@@ -73,8 +73,10 @@ export function TaskBoard({
   executors,
   activeTaskId,
   showProjects = true,
+  fillHeight = false,
   emptyHint,
   onOpenTask,
+  onViewModeChange,
 }: {
   tasks: TaskView[];
   projects: Map<string, Project>;
@@ -82,8 +84,10 @@ export function TaskBoard({
   executors: ExecutorInfo[];
   activeTaskId: number | null;
   showProjects?: boolean;
+  fillHeight?: boolean;
   emptyHint?: string;
   onOpenTask: (id: number) => void;
+  onViewModeChange?: (mode: "board" | "list") => void;
 }) {
   const [group, setGroup] = useState<"" | StatusGroupKey>("");
   const [executorFilter, setExecutorFilter] = useState("");
@@ -98,7 +102,8 @@ export function TaskBoard({
 
   useEffect(() => {
     window.localStorage.setItem("rb.work.view", viewMode);
-  }, [viewMode]);
+    onViewModeChange?.(viewMode);
+  }, [viewMode, onViewModeChange]);
 
   useEffect(() => {
     setBoardLimits({});
@@ -149,8 +154,8 @@ export function TaskBoard({
     );
 
   return (
-    <div>
-      <div className="mb-3 flex flex-wrap items-center gap-2">
+    <div className={fillHeight && viewMode === "board" ? "flex min-h-0 flex-1 flex-col max-[820px]:block" : undefined}>
+      <div className="mb-3 flex flex-none flex-wrap items-center gap-2">
         <div className="inline-flex flex-wrap rounded-full border border-border bg-surface p-0.5" role="group" aria-label="状态筛选">
           {[{ key: "" as const, title: "全部", dot: "", n: matched.length }, ...STATUS_GROUPS.map((g) => ({ key: g.key, title: g.title, dot: g.dot, n: counts[g.key] }))].map(
             (item) => (
@@ -226,10 +231,18 @@ export function TaskBoard({
       ) : viewMode === "board" ? (
         <div
           className={cx(
-            "grid items-start gap-2.5",
+            "grid gap-2.5",
+            fillHeight
+              ? "min-h-0 flex-1 items-stretch max-[820px]:flex-none max-[820px]:items-start"
+              : "items-start",
             boardGroups.length === 1
-              ? "grid-cols-[repeat(auto-fill,minmax(260px,1fr))]"
-              : "grid-cols-4 max-[1280px]:grid-cols-2 max-[640px]:grid-cols-1",
+              ? fillHeight
+                ? "grid-cols-1"
+                : "grid-cols-[repeat(auto-fill,minmax(260px,1fr))]"
+              : cx(
+                  "grid-cols-4 max-[1280px]:grid-cols-2 max-[640px]:grid-cols-1",
+                  fillHeight && "max-[1280px]:grid-rows-2 max-[820px]:grid-rows-none",
+                ),
           )}
         >
           {boardGroups.map((g) => {
@@ -260,33 +273,49 @@ export function TaskBoard({
               </button>
             ));
             return (
-              <div key={g.key} className="min-h-[120px] rounded-[12px] border border-border bg-surface2 p-2">
-                <div className="flex items-center gap-2 px-1 pb-2 pt-0.5 text-[11.5px] font-bold text-muted">
+              <div
+                key={g.key}
+                className={cx(
+                  "rounded-[12px] border border-border bg-surface2 p-2",
+                  fillHeight
+                    ? "flex min-h-0 flex-col max-[820px]:min-h-[120px]"
+                    : "min-h-[120px]",
+                )}
+              >
+                <div className="flex flex-none items-center gap-2 px-1 pb-2 pt-0.5 text-[11.5px] font-bold text-muted">
                   <span className={cx("size-2 rounded-full", g.dot)} />
                   {g.title}
                   <span className="ml-auto font-mono text-[10px] font-normal text-faint">{list.length}</span>
                 </div>
-                {shown.length ? (
-                  group ? (
-                    <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-x-2">{cards}</div>
+                <div
+                  className={
+                    fillHeight
+                      ? "rb-thin-scroll min-h-0 flex-1 overflow-y-auto pr-0.5 pt-0.5 max-[820px]:overflow-visible max-[820px]:pr-0"
+                      : undefined
+                  }
+                >
+                  {shown.length ? (
+                    group ? (
+                      <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-x-2">{cards}</div>
+                    ) : (
+                      cards
+                    )
                   ) : (
-                    cards
-                  )
-                ) : (
-                  <div className="px-1 py-3 text-center text-[11px] text-faint">没有任务</div>
-                )}
-                {list.length > shown.length ? (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="w-full"
-                    onClick={() =>
-                      setBoardLimits((prev) => ({ ...prev, [g.key]: (prev[g.key] ?? BOARD_PAGE_SIZE) + BOARD_PAGE_SIZE }))
-                    }
-                  >
-                    再显示 {Math.min(BOARD_PAGE_SIZE, list.length - shown.length)} 条（共剩 {list.length - shown.length}）
-                  </Button>
-                ) : null}
+                    <div className="px-1 py-3 text-center text-[11px] text-faint">没有任务</div>
+                  )}
+                  {list.length > shown.length ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="w-full"
+                      onClick={() =>
+                        setBoardLimits((prev) => ({ ...prev, [g.key]: (prev[g.key] ?? BOARD_PAGE_SIZE) + BOARD_PAGE_SIZE }))
+                      }
+                    >
+                      再显示 {Math.min(BOARD_PAGE_SIZE, list.length - shown.length)} 条（共剩 {list.length - shown.length}）
+                    </Button>
+                  ) : null}
+                </div>
               </div>
             );
           })}
