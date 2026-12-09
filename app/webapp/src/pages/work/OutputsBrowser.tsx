@@ -273,6 +273,7 @@ export function OutputsBrowser({
   const segments = path ? path.split("/") : [];
   const selectedTaskId = path ? taskIdOfOutput(path) : null;
   const selectedTask = selectedTaskId !== null ? tasks.get(selectedTaskId) : undefined;
+  const isHtml = Boolean(path && (extOf(path) === "html" || extOf(path) === "htm"));
 
   return (
     <div className="flex h-full min-h-0 max-[820px]:flex-col">
@@ -330,76 +331,98 @@ export function OutputsBrowser({
         ) : null}
       </aside>
 
-      <section className="rb-thin-scroll min-w-0 flex-1 overflow-y-auto bg-bg px-[clamp(14px,3vw,32px)] pb-12 pt-4">
-        <div className="mx-auto w-full max-w-[880px]">
-          <StatusText text={status.text} error={status.error} />
-          {!path ? (
-            <Empty>选择左侧文件预览。支持 Markdown、CSV / TSV、HTML、图片和纯文本。</Empty>
+      <section
+        className={
+          isHtml
+            ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-bg"
+            : "rb-thin-scroll min-w-0 flex-1 overflow-y-auto bg-bg px-[clamp(14px,3vw,32px)] pb-12 pt-4"
+        }
+      >
+        {isHtml ? (
+          fileLoading ? (
+            <p className="p-4 text-[13px] text-muted">加载中…</p>
+          ) : status.error ? (
+            <div className="p-4">
+              <StatusText text={status.text} error={status.error} />
+            </div>
+          ) : file ? (
+            <FilePreview file={file} imageUrl={imageUrl} fullBleed />
           ) : (
-            <>
-              <header className="mb-3.5 flex flex-wrap items-start gap-3 border-b border-border pb-2.5">
-                <div className="min-w-0">
-                  <div className="mb-1 flex flex-wrap gap-1 font-mono text-[10.5px] text-faint">
-                    {segments.map((segment, i) => (
-                      <span key={`${segment}-${i}`} className="flex gap-1">
-                        <span>{segment}</span>
-                        {i < segments.length - 1 ? <span>/</span> : null}
-                      </span>
-                    ))}
+            <div className="p-4">
+              <Empty>文件读取失败。</Empty>
+            </div>
+          )
+        ) : (
+          <div className="mx-auto w-full max-w-[880px]">
+            <StatusText text={status.text} error={status.error} />
+            {!path ? (
+              <Empty>选择左侧文件预览。支持 Markdown、CSV / TSV、HTML、图片和纯文本。</Empty>
+            ) : (
+              <>
+                <header className="mb-3.5 flex flex-wrap items-start gap-3 border-b border-border pb-2.5">
+                  <div className="min-w-0">
+                    <div className="mb-1 flex flex-wrap gap-1 font-mono text-[10.5px] text-faint">
+                      {segments.map((segment, i) => (
+                        <span key={`${segment}-${i}`} className="flex gap-1">
+                          <span>{segment}</span>
+                          {i < segments.length - 1 ? <span>/</span> : null}
+                        </span>
+                      ))}
+                    </div>
+                    <h2 className="rb-display m-0 text-[19px] wrap-anywhere">{segments[segments.length - 1] || path}</h2>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-muted">
+                      {file ? (
+                        <>
+                          <span>{formatBytes(file.bytes)}</span>
+                          <span>{formatTs(file.mtime)}</span>
+                          <Chip className="px-1.5 py-0 font-mono text-[10px]">{file.ext || "file"}</Chip>
+                        </>
+                      ) : null}
+                    </div>
                   </div>
-                  <h2 className="rb-display m-0 text-[19px] wrap-anywhere">{segments[segments.length - 1] || path}</h2>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-muted">
-                    {file ? (
+                  <div className="ml-auto flex flex-wrap gap-1.5">
+                    <Button variant="ghost" size="sm" onClick={() => void copyPath()}>
+                      复制路径
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => void loadFile(path)}>
+                      重新加载
+                    </Button>
+                  </div>
+                </header>
+                {selectedTaskId !== null ? (
+                  <button
+                    type="button"
+                    className="mb-3.5 flex w-full items-center gap-2 rounded-[10px] border border-border bg-surface px-3 py-2 text-left text-[12px] transition hover:border-accent/45 hover:bg-accent-soft/30"
+                    onClick={() => onOpenTask(selectedTaskId)}
+                  >
+                    <span className="text-faint">来自任务</span>
+                    <span className="font-mono text-[11px] text-faint">#{selectedTaskId}</span>
+                    {selectedTask ? (
                       <>
-                        <span>{formatBytes(file.bytes)}</span>
-                        <span>{formatTs(file.mtime)}</span>
-                        <Chip className="px-1.5 py-0 font-mono text-[10px]">{file.ext || "file"}</Chip>
+                        <Badge variant={badgeVariant(selectedTask.status)}>
+                          {STATUS_LABEL[selectedTask.status] || selectedTask.status}
+                        </Badge>
+                        <span className="min-w-0 flex-1 truncate font-medium">
+                          {selectedTask.name || selectedTask.goal}
+                        </span>
                       </>
-                    ) : null}
-                  </div>
-                </div>
-                <div className="ml-auto flex flex-wrap gap-1.5">
-                  <Button variant="ghost" size="sm" onClick={() => void copyPath()}>
-                    复制路径
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => void loadFile(path)}>
-                    重新加载
-                  </Button>
-                </div>
-              </header>
-              {selectedTaskId !== null ? (
-                <button
-                  type="button"
-                  className="mb-3.5 flex w-full items-center gap-2 rounded-[10px] border border-border bg-surface px-3 py-2 text-left text-[12px] transition hover:border-accent/45 hover:bg-accent-soft/30"
-                  onClick={() => onOpenTask(selectedTaskId)}
-                >
-                  <span className="text-faint">来自任务</span>
-                  <span className="font-mono text-[11px] text-faint">#{selectedTaskId}</span>
-                  {selectedTask ? (
-                    <>
-                      <Badge variant={badgeVariant(selectedTask.status)}>
-                        {STATUS_LABEL[selectedTask.status] || selectedTask.status}
-                      </Badge>
-                      <span className="min-w-0 flex-1 truncate font-medium">
-                        {selectedTask.name || selectedTask.goal}
-                      </span>
-                    </>
-                  ) : (
-                    <span className="flex-1" />
-                  )}
-                  <span className="text-accent-ink">查看任务 →</span>
-                </button>
-              ) : null}
-              {fileLoading ? (
-                <p className="text-[13px] text-muted">加载中…</p>
-              ) : file ? (
-                <FilePreview file={file} imageUrl={imageUrl} />
-              ) : status.error ? null : (
-                <Empty>文件读取失败。</Empty>
-              )}
-            </>
-          )}
-        </div>
+                    ) : (
+                      <span className="flex-1" />
+                    )}
+                    <span className="text-accent-ink">查看任务 →</span>
+                  </button>
+                ) : null}
+                {fileLoading ? (
+                  <p className="text-[13px] text-muted">加载中…</p>
+                ) : file ? (
+                  <FilePreview file={file} imageUrl={imageUrl} />
+                ) : status.error ? null : (
+                  <Empty>文件读取失败。</Empty>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </section>
     </div>
   );

@@ -112,7 +112,15 @@ function CsvPreview({ text, ext }: { text: string; ext: string }) {
   );
 }
 
-export function FilePreview({ file, imageUrl }: { file: OutputFile; imageUrl?: string }) {
+export function FilePreview({
+  file,
+  imageUrl,
+  fullBleed = false,
+}: {
+  file: OutputFile;
+  imageUrl?: string;
+  fullBleed?: boolean;
+}) {
   if (IMAGE_EXTS.has(file.ext)) {
     if (!imageUrl) return <p className="text-[13px] text-muted">图片加载中…</p>;
     return (
@@ -156,6 +164,24 @@ export function FilePreview({ file, imageUrl }: { file: OutputFile; imageUrl?: s
     );
   }
   if (ext === "html" || ext === "htm") {
+    if (fullBleed) {
+      return (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {file.truncated ? (
+            <p className="border-b border-amber/40 bg-amber-soft px-3 py-1 text-xs text-amber">
+              文件较大，仅预览前 2 MB。
+            </p>
+          ) : null}
+          <iframe
+            title={`HTML 预览：${file.name}`}
+            sandbox="allow-scripts allow-forms allow-popups"
+            referrerPolicy="no-referrer"
+            srcDoc={file.content}
+            className="min-h-0 w-full flex-1 border-0 bg-white"
+          />
+        </div>
+      );
+    }
     return (
       <div>
         {header}
