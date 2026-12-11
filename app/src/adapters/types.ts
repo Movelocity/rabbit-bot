@@ -9,6 +9,9 @@ export interface RecallResult { ok: boolean; error?: string }
 /** 一条消息内的富文本片段：文字 + 平台内置表情 */
 export type RichPart = { type: "text"; text: string } | { type: "emoji"; id: string; key: string };
 
+/** 某条消息上的一个表情回复（审批兜底轮询用）。key 是平台原始表情标识。 */
+export interface MessageReaction { key: string; senderId: string }
+
 /** 断开重连后核对出的漏收窗口：missed 是平台有、本地没有的条数（表情回复不在此列） */
 export interface AdapterGap { from: number; to: number; missed: number; checked_at: number; chats?: number; error?: string }
 
@@ -62,6 +65,11 @@ export interface IMAdapter {
   sendRich?(externalChatId: string, parts: RichPart[]): Promise<SendResult>;
   /** 检查消息是否已出现在聊天里（可选；未实现视为发送接口成功即确认） */
   confirm?(msgId: string): Promise<boolean>;
+  /**
+   * 列出某条消息上的表情回复（可选）。审批用它兜底：
+   * 平台长连接事件可能晚到/丢失，轮询能保证贴了表情最终被认。
+   */
+  listReactions?(msgId: string): Promise<MessageReaction[]>;
   /** 撤回自己发出的一条消息（可选；未实现表示该平台不支持）。失败时 error 说明原因 */
   recall?(externalChatId: string, msgId: string): Promise<RecallResult>;
   /** 按需下载消息里的远端附件（可选；未实现表示该平台不支持主动下载） */

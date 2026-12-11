@@ -252,3 +252,31 @@ test("重启重发后，贴上一进程发出的旧提示也算数", async () =>
   assert.deepEqual(second.waiting, []);
   assert.deepEqual(saved.get(task.id), [], "裁决后清掉提示 id，避免长期堆积");
 });
+
+test("长连接没送表情事件时，轮询提示消息上的表情也能裁决", async () => {
+  const store = new Store(":memory:");
+  const task = createTask(store, {
+    userId: "u1", poolId: "p1", name: "#轮询兜底", goal: "验证表情轮询",
+    work_dir: "/tmp", status: "pending_approval",
+  });
+  const decisions: string[] = [];
+  let polled = 0;
+  const gate = new TaskApprovalGate(
+    cfg({ timeoutMs: 60_000 }),
+    fakeLog().log,
+    async () => ({ ok: true, msgId: "om_poll" }),
+    {
+      onApprove: async (_t: any, by: string) => { decisions.push(`approve:${by}`); return { ok: true }; },
+      onReject: async (_t: any, by: string) => { decisions.push(`reject:${by}`); return { ok: true }; },
+      onTimeout: async () => ({ ok: true }),
+    },
+    undefined,
+    async (_target, msgId) => { polled++; return msgId === "om_poll" ? [{ key: "OK", senderId: OWNER }] : []; },
+    20,
+  );
+  await gate.notify(task);
+  for (let i = 0; i < 50 && decisions.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(decisions, [`approve:${OWNER}`]);
+  assert.ok(polled > 0, "应当轮询过提示消息");
+  assert.deepEqual(gate.waiting, []);
+});

@@ -277,6 +277,12 @@ export class App {
         save: (taskId, ids) => this.store.setKv(`task_approval_prompts:${taskId}`, JSON.stringify(ids)),
         clear: (taskId) => this.store.setKv(`task_approval_prompts:${taskId}`, "[]"),
       },
+      // 飞书事件推送不稳定（实测表情事件会晚几十分钟甚至几小时），审批靠轮询兜底
+      async (target, msgId) => {
+        const adapter = this.hub.getAdapter(target.platform);
+        if (!adapter?.listReactions) return [];
+        try { return await adapter.listReactions(msgId); } catch { return []; }
+      },
     );
     const sendReviewCfg = resolveSendReviewConfig(cfg);
     this.sendReview = new SendReviewGate(

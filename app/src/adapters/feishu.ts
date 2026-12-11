@@ -9,7 +9,7 @@
  * Markdown：出站文本包含 markdown 标记（如 ** 加粗）时发富文本 post 的 md 标签，由飞书渲染。
  */
 import * as lark from "@larksuiteoapi/node-sdk";
-import type { IMAdapter, RecallResult, RichPart, SendResult, AdapterStatus, AdapterGap, AdapterEvent, AdapterInboundCounters } from "./types.ts";
+import type { IMAdapter, MessageReaction, RecallResult, RichPart, SendResult, AdapterStatus, AdapterGap, AdapterEvent, AdapterInboundCounters } from "./types.ts";
 import { inboundEmojiText, type EmojiTable } from "../core/emoji.ts";
 import type { InboundMessage, MediaType, Attachment, RemoteAttachment } from "../types.ts";
 import type { Logger } from "../core/logger.ts";
@@ -667,6 +667,22 @@ export class FeishuAdapter implements IMAdapter {
       const r: any = await this.client.im.v1.message.get({ path: { message_id: msgId } });
       return r?.code === 0;
     } catch { return false; }
+  }
+
+  /** 审批兜底：长连接事件晚到/丢失时，轮询消息上的表情回复。 */
+  async listReactions(msgId: string): Promise<MessageReaction[]> {
+    const r: any = await this.client.im.v1.messageReaction.list({
+      path: { message_id: msgId },
+      params: { page_size: 50 },
+    });
+    const out: MessageReaction[] = [];
+    for (const it of (r?.data?.items ?? [])) {
+      if (it?.operator?.operator_type && it.operator.operator_type !== "user") continue;
+      const key = it?.reaction_type?.emoji_type ?? "";
+      const senderId = it?.operator?.operator_id ?? "";
+      if (key && senderId) out.push({ key, senderId });
+    }
+    return out;
   }
 
   async recall(_chatId: string, msgId: string): Promise<RecallResult> {

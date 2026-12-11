@@ -56,6 +56,15 @@ export interface TaskApprovalPromptStore {
 /** 一条任务最多记几条提示 id，防止不断重启重发把记录撑大。 */
 const MAX_PROMPT_IDS = 20;
 
+/** 轮询兜底间隔：平台长连接事件晚到/丢失时，靠它保证贴了表情最终被认。 */
+const REACTION_POLL_MS = 5000;
+
+export interface TaskApprovalReaction { key: string; senderId: string }
+export type TaskApprovalReactionReader = (
+  target: TaskApprovalTarget,
+  msgId: string,
+) => Promise<TaskApprovalReaction[]>;
+
 interface Pending {
   task: Task;
   target: TaskApprovalTarget;
@@ -63,6 +72,8 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>;
   /** 这条任务发过的所有审批提示 id：重启重发后，贴到任意一条都算 */
   promptEventIds: Set<string>;
+  /** 表情轮询定时器（可选） */
+  pollTimer?: ReturnType<typeof setInterval> | null;
 }
 
 const DEFAULT_TIMEOUT_MS = 24 * 3600_000;
@@ -134,6 +145,10 @@ export class TaskApprovalGate {
     private hooks: TaskApprovalHooks,
     /** 可选：落盘提示 id。不给就只认本进程发出的提示（测试/纯内存场景）。 */
     private promptStore?: TaskApprovalPromptStore,
+    /** 可选：轮询提示消息上的表情。飞书长连接事件可能晚到/丢失，靠它兜底。 */
+    private readReactions?: TaskApprovalReactionReader,
+    /** 轮询间隔（测试可调小） */
+    private pollMs = REACTION_POLL_MS,
   ) {}
 
   get enabled(): boolean {
@@ -185,9 +200,44 @@ export class TaskApprovalGate {
     if (this.pending.get(task.id) === p) {
       if (r.msgId) p.promptEventIds.add(r.msgId);
       this.savePrompts(task.id, p.promptEventIds);
+      this.startPolling(p);
     }
     this.log.info(`任务 #${task.id}「${taskDisplayName(task)}」已发到 ${to.platform}:${to.chatId}，等主人裁决`);
     return true;
+  }
+
+  /**
+   * 兜底轮询：长连接没把表情事件送过来时，直接查提示消息上的表情回复。
+   * 只认主人贴的 OK / No，认到就走和事件相同的裁决链路。
+   */
+  private startPolling(p: Pending): void {
+    if (!this.readReactions || p.pollTimer) return;
+    const tick = () => void this.pollPending(p);
+    p.pollTimer = setInterval(tick, this.pollMs);
+    (p.pollTimer as any).unref?.();
+  }
+
+  private stopPolling(p: Pending): void {
+    if (p.pollTimer) { clearInterval(p.pollTimer); p.pollTimer = null; }
+  }
+
+  private async pollPending(p: Pending): Promise<void> {
+    if (!this.readReactions) return;
+    if (this.pending.get(p.task.id) !== p) { this.stopPolling(p); return; }
+    for (const msgId of p.promptEventIds) {
+      if (!msgId) continue;
+      let items: TaskApprovalReaction[] = [];
+      try { items = await this.readReactions(p.target, msgId); } catch { continue; }
+      for (const it of items) {
+        if (this.pending.get(p.task.id) !== p) return;
+        if (!(this.cfg.ownerIds ?? []).includes(it.senderId)) continue;
+        const decision = reactionDecision(it.key);
+        if (decision !== "approved" && decision !== "rejected") continue;
+        this.log.info(`任务 #${p.task.id} 表情轮询认到裁决（${it.key} by ${it.senderId}）`);
+        this.decide(p.task.id, decision, it.senderId);
+        return;
+      }
+    }
   }
 
   /** 任务已经在别处批过/取消：把这条待审忘掉，避免之后误裁决或超时刷屏。 */
@@ -195,6 +245,7 @@ export class TaskApprovalGate {
     const p = this.pending.get(taskId);
     if (!p) return;
     clearTimeout(p.timer);
+    this.stopPolling(p);
     this.pending.delete(taskId);
     this.clearPrompts(taskId);
   }
@@ -203,6 +254,7 @@ export class TaskApprovalGate {
     const p = this.pending.get(taskId);
     if (!p) return;
     clearTimeout(p.timer);
+    this.stopPolling(p);
     this.pending.delete(taskId);
     this.clearPrompts(taskId);
     this.log.info(`任务 #${taskId} 审批超时，按拒绝处理`);
@@ -213,6 +265,7 @@ export class TaskApprovalGate {
     const p = this.pending.get(taskId);
     if (!p) return;
     clearTimeout(p.timer);
+    this.stopPolling(p);
     this.pending.delete(taskId);
     this.clearPrompts(taskId);
     this.log.info(`任务 #${taskId} 审批 ${decision} by ${by}（${Date.now() - p.createdAt}ms）`);
