@@ -6,7 +6,8 @@
  *   2. 审批提示走系统消息、不入未读也不唤醒她；但要按「自己发过的话」留在池里，
  *      否则飞书收不到自己发的消息，她就看不到自己发过审批提示。只有被闸门认领的裁决动作
  *      不进她的会话，同一聊天里的正常文字照常入池——审批房可能就是私聊，不能整房吞消息
- *   3. 一条任务对应一条提示消息，表情必须贴在那条上，避免多任务时批错
+ *   3. 表情必须贴在「这条任务的某一条提示」上，避免多任务时批错；重启重发过的话，
+ *      贴旧提示也算（提示 id 会持久化，不随进程重启丢失）
  */
 import type { InboundMessage } from "../types.ts";
 import type { Logger } from "./logger.ts";
@@ -45,13 +46,23 @@ export interface TaskApprovalHooks {
   onTimeout(task: Task): Promise<TaskApprovalOutcome> | TaskApprovalOutcome;
 }
 
+/** 持久化「这条任务发过哪些审批提示」：重启后仍认旧提示上的表情。 */
+export interface TaskApprovalPromptStore {
+  load(taskId: number): string[];
+  save(taskId: number, ids: string[]): void;
+  clear(taskId: number): void;
+}
+
+/** 一条任务最多记几条提示 id，防止不断重启重发把记录撑大。 */
+const MAX_PROMPT_IDS = 20;
+
 interface Pending {
   task: Task;
   target: TaskApprovalTarget;
   createdAt: number;
   timer: ReturnType<typeof setTimeout>;
-  /** 这条审批提示本身的消息 id：只认贴在这条上的表情 */
-  promptEventId: string | null;
+  /** 这条任务发过的所有审批提示 id：重启重发后，贴到任意一条都算 */
+  promptEventIds: Set<string>;
 }
 
 const DEFAULT_TIMEOUT_MS = 24 * 3600_000;
@@ -121,6 +132,8 @@ export class TaskApprovalGate {
       meta?: Record<string, unknown>,
     ) => Promise<{ ok: boolean; error?: string; msgId?: string }>,
     private hooks: TaskApprovalHooks,
+    /** 可选：落盘提示 id。不给就只认本进程发出的提示（测试/纯内存场景）。 */
+    private promptStore?: TaskApprovalPromptStore,
   ) {}
 
   get enabled(): boolean {
@@ -152,7 +165,11 @@ export class TaskApprovalGate {
     const timeoutMs = taskApprovalTimeoutMs(this.cfg);
     const timer = setTimeout(() => this.onTimeout(task.id), timeoutMs);
     (timer as any).unref?.();
-    const p: Pending = { task, target: to, createdAt: Date.now(), timer, promptEventId: null };
+    // 上次进程发过的提示也要认：重启重发是常态，贴旧提示不该失效
+    const p: Pending = {
+      task, target: to, createdAt: Date.now(), timer,
+      promptEventIds: new Set(this.loadPrompts(task.id)),
+    };
     this.pending.set(task.id, p);
 
     const r = await this.send(to, formatTaskApprovalText(task, timeoutMs, to.platform), {
@@ -165,7 +182,10 @@ export class TaskApprovalGate {
       this.log.warn(`任务 #${task.id} 审批消息发不出去：${r.error ?? "未知原因"}（任务仍停在 pending_approval）`);
       return false;
     }
-    if (this.pending.get(task.id) === p) p.promptEventId = r.msgId ?? null;
+    if (this.pending.get(task.id) === p) {
+      if (r.msgId) p.promptEventIds.add(r.msgId);
+      this.savePrompts(task.id, p.promptEventIds);
+    }
     this.log.info(`任务 #${task.id}「${taskDisplayName(task)}」已发到 ${to.platform}:${to.chatId}，等主人裁决`);
     return true;
   }
@@ -176,6 +196,7 @@ export class TaskApprovalGate {
     if (!p) return;
     clearTimeout(p.timer);
     this.pending.delete(taskId);
+    this.clearPrompts(taskId);
   }
 
   private onTimeout(taskId: number): void {
@@ -183,6 +204,7 @@ export class TaskApprovalGate {
     if (!p) return;
     clearTimeout(p.timer);
     this.pending.delete(taskId);
+    this.clearPrompts(taskId);
     this.log.info(`任务 #${taskId} 审批超时，按拒绝处理`);
     void this.runHook(p.task, p.target, "timeout");
   }
@@ -192,6 +214,7 @@ export class TaskApprovalGate {
     if (!p) return;
     clearTimeout(p.timer);
     this.pending.delete(taskId);
+    this.clearPrompts(taskId);
     this.log.info(`任务 #${taskId} 审批 ${decision} by ${by}（${Date.now() - p.createdAt}ms）`);
     void this.runHook(p.task, p.target, decision, by);
   }
@@ -239,10 +262,29 @@ export class TaskApprovalGate {
 
   private findPending(reactionTo: string | null): Pending | null {
     if (reactionTo) {
-      for (const p of this.pending.values()) if (p.promptEventId === reactionTo) return p;
+      // 贴到这条任务任意一条历史提示上都认（含重启前发出、本进程没发过的）
+      for (const p of this.pending.values()) if (p.promptEventIds.has(reactionTo)) return p;
       return null;
     }
     // 平台没给被贴的消息 id 时，只有唯一一条待审才敢认
     return this.pending.size === 1 ? [...this.pending.values()][0] : null;
+  }
+
+  private loadPrompts(taskId: number): string[] {
+    try { return this.promptStore?.load(taskId) ?? []; } catch { return []; }
+  }
+
+  private savePrompts(taskId: number, ids: Set<string>): void {
+    try {
+      const list = [...ids].filter(Boolean).slice(-MAX_PROMPT_IDS);
+      this.promptStore?.save(taskId, list);
+    } catch (e) {
+      // 落盘失败不影响内存裁决，最多是重启后不认旧提示
+      this.log.warn(`任务 #${taskId} 审批提示 id 落盘失败：${(e as Error).message}`);
+    }
+  }
+
+  private clearPrompts(taskId: number): void {
+    try { this.promptStore?.clear(taskId); } catch { /* ignore */ }
   }
 }

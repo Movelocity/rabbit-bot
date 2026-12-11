@@ -16,10 +16,14 @@ import { resolveApiToken } from "./api-token.ts";
 import { ensureSandboxContainer } from "./core/shell-runner.ts";
 import { shellRunnerOptions } from "./ops/exec.ts";
 import { ensureSkillDataDirs } from "./ops/skills.ts";
+import { ensureProjectHygieneSkill } from "./ops/project-hygiene.ts";
+import { ensureSchedulePool } from "./core/schedules.ts";
+import { configureExecutorCache } from "./ops/executors.ts";
 import { acquireLock, releaseLock } from "./core/lockfile.ts";
 import { ensureRuntime, ensureHostSandboxLinks, ensureSharedWorkspace, runtimeSubdirs, sharedDir, filesDir, mediaInboxDir } from "./core/runtime.ts";
 import { useRuntimePrompts } from "./agent/template.ts";
 import { loadSchedulerSettings } from "./ops/scheduler-settings.ts";
+import { loadSteerSettings } from "./ops/steer-settings.ts";
 import { loadLimitSettings } from "./ops/limit-settings.ts";
 import { loadContextLimitSettings } from "./ops/context-limit-settings.ts";
 import { loadWatchdogSettings } from "./ops/watchdog-settings.ts";
@@ -33,6 +37,7 @@ async function main() {
   const log = new Logger(cfg.logDir);
   // Web 管理台保存过的调度间隔 / 看门狗：先应用再建 App，重启后照旧生效
   loadSchedulerSettings(cfg, log);
+  loadSteerSettings(cfg, log);
   // 管理台调过的日额度：同样是运行时覆盖，避免改一次额度就要改仓库配置
   loadLimitSettings(cfg, log);
   // 上下文交接阈值：管理台选的档位覆盖 config 里的默认值
@@ -74,6 +79,9 @@ async function main() {
   process.on("exit", () => releaseLock(lockFile));
 
   const app = new App({ cfg, model: model.model, modelRuntime: model.modelRuntime, logger: log });
+  configureExecutorCache(path.join(cfg.runtimeDir, "executors.json"));
+  const seededHygiene = ensureProjectHygieneSkill(cfg);
+  if (seededHygiene) log.info(`已补齐技能：${seededHygiene}`);
   // 技能约定：skills/<name>/SKILL.md 进 git，data/ 是运行时。空目录 clone 不下来，启动时补。
   const madeDirs = ensureSkillDataDirs(cfg);
   if (madeDirs.length) log.info(`补了 ${madeDirs.length} 个技能 data 目录`);
@@ -138,11 +146,16 @@ async function main() {
       cfg, store: app.store, log, token,
       hub: app.hub,
       scheduler: app.scheduler,
+      enqueueSchedule: () => {
+        app.queue.enqueue(makeWake("schedule", [ensureSchedulePool(app.store)], "项目整理手动触发"));
+      },
       onTaskCreated: (task) => app.notifyTaskApproval(task),
       onTaskDecided: (id, decision) => app.onTaskDecided(id, decision),
       enqueue: () => { app.queue.enqueue(makeWake("task-updated", [], "task updated")); },
       switchModel: (provider, model) => app.switchModel(provider, model),
       listModels: () => app.listAvailableModels(),
+      abortActiveWake: (reason) => app.abortActiveWake(reason),
+      activeWakeSummary: () => app.activeWakeSummary(),
       hostGate: app.approval,
     });
     if (cfg.exec.shell.enabled && cfg.exec.shell.mode === "docker") {

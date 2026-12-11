@@ -326,7 +326,7 @@ export function renderTaskDoc(task: Task, opts: { apiBase?: string; runtimeDir?:
       "## 开工前",
       "",
       `先读 WA 通用最佳实践：\`${path.join(shared, "WA-BEST-PRACTICES.md")}\`。`,
-      `跨任务工作记忆：\`${memoryFile}\`。开工前读一遍；有会跨任务复用的约定、坑、决策就追加一条。不要写密钥和隐私，不要重写别人的条目。`,
+      `跨任务工作记忆（全局上限 4000 字，超出会被系统截断）：\`${memoryFile}\`。只读不乱塞：单项目的阶段进展、commit/端口/迁移明细只写进 \`shared/projects/<slug>/plan.md\` 或 \`context.md\`，严禁把整单任务流水追加进 \`memory.md\`；只有真正跨项目的全局约定或硬约束才简短追加一句，不要写密钥和隐私，不要重写别人的条目。`,
       `再到 shared 里搜同主题旧交接：\`rg -l "关键词" "${shared}" -g 'task-*.md'\`（同时覆盖 handoffs/ 和老位置）。`,
       "旧交接只当线索，先核实再复用；没有相关上下文就直接按任务做。",
       "",

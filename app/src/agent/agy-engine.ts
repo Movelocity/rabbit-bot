@@ -34,6 +34,8 @@ export interface AgyEngineDeps {
   inMemorySessions?: boolean;
   /** 测试可注入自定义 agy 可执行文件 */
   agyBin?: string;
+  /** 桥接调用副作用工具前的预检：命中新未读时可拦截并提醒模型先看新消息 */
+  beforeBridgeToolCall?: (toolName: string, args: unknown) => { block: boolean; message: string } | null;
   onUsage?: (u: {
     ts: number; model: string; cacheHit: number; cacheMiss: number;
     outTokens: number; totalTokens: number; costUsd: number;
@@ -45,6 +47,7 @@ interface ActiveInvocation {
   abortSignal: AbortSignal;
   inboxDir: string;
   cwd: string;
+  beforeToolCall?: (toolName: string, args: unknown) => { block: boolean; message: string } | null;
   onStart: (callId: string, name: string, args: unknown) => void;
   onEnd: (entry: ToolLog & { callId: string; durationMs: number; halt?: string }) => void;
 }
@@ -182,7 +185,9 @@ main().catch((e) => {
 
 export class AgyEngine implements AgentEngine {
   readonly seenPools = new Set<string>();
+  readonly supportsSteer = false;
   private conversationId: string | null = null;
+  private activeAbort: ((why: string) => void) | null = null;
   private pendingHandoff: string | null = null;
   private pendingHandoffId: number | null = null;
   private takenHandoff: { id: number; content: string } | null = null;
@@ -260,6 +265,21 @@ export class AgyEngine implements AgentEngine {
           const args = (body.args && typeof body.args === "object") ? body.args : {};
           const t0 = Date.now();
           inv.onStart(callId, toolName, args);
+          const precheck = inv.beforeToolCall?.(toolName, args);
+          if (precheck?.block) {
+            inv.onEnd({
+              callId,
+              name: toolName,
+              args,
+              result: previewText(precheck.message),
+              isError: false,
+              ok: false,
+              durationMs: Date.now() - t0,
+            });
+            res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+            res.end(JSON.stringify({ isError: false, ok: false, text: precheck.message }));
+            return;
+          }
           try {
             const result: any = await (toolDef as any).execute(callId, args, inv.abortSignal, undefined, undefined);
             const parts: string[] = [];
@@ -455,6 +475,7 @@ export class AgyEngine implements AgentEngine {
       limits,
       recordSessionLog: true,
       rawUserPromptForLog: prompt,
+      trackActive: true,
     });
 
     // 若旧 conversation_id 在本机 agy 已被清理，自动退回新建会话重试一次
@@ -474,6 +495,7 @@ export class AgyEngine implements AgentEngine {
         limits,
         recordSessionLog: true,
         rawUserPromptForLog: prompt,
+        trackActive: true,
       });
     }
 
@@ -563,6 +585,12 @@ export class AgyEngine implements AgentEngine {
     }
   }
 
+  abortActive(reason = "user-interrupt"): boolean {
+    if (!this.activeAbort) return false;
+    this.activeAbort(reason);
+    return true;
+  }
+
   private async execAgyTurn(opts: {
     prompt: string;
     conversationId: string | null;
@@ -572,6 +600,7 @@ export class AgyEngine implements AgentEngine {
     timeoutReason?: string;
     recordSessionLog: boolean;
     rawUserPromptForLog: string;
+    trackActive?: boolean;
   }): Promise<RunResult> {
     const out: RunResult = {
       assistantText: "",
@@ -602,6 +631,9 @@ export class AgyEngine implements AgentEngine {
     const pendingNativeTools = new Map<number, { name: string; args: unknown }>();
     const sessionEntries: Record<string, unknown>[] = [];
     const startedAt = Date.now();
+    let firstEventAt: number | null = null;
+    let firstToolAt: number | null = null;
+    let lastToolEndAt: number | null = null;
     let seenConvId = opts.conversationId;
     let streamedText = "";
 
@@ -643,12 +675,16 @@ export class AgyEngine implements AgentEngine {
       abortSignal: abortCtl.signal,
       inboxDir: this.inboxDir,
       cwd: this.cwd,
+      beforeToolCall: opts.trackActive ? this.d.beforeBridgeToolCall : undefined,
       onStart: (callId, name, args) => {
         touch();
+        if (firstEventAt === null) firstEventAt = Date.now();
+        if (firstToolAt === null) firstToolAt = Date.now();
         pendingBridgeTools.set(callId, { name, args });
       },
       onEnd: (ev) => {
         touch();
+        lastToolEndAt = Date.now();
         pendingBridgeTools.delete(ev.callId);
         out.toolCalls.push({
           name: ev.name,
@@ -743,6 +779,7 @@ export class AgyEngine implements AgentEngine {
       let obj: any;
       try { obj = JSON.parse(trimmed); } catch { return; }
       touch();
+      if (firstEventAt === null) firstEventAt = Date.now();
 
       if (typeof obj.conversation_id === "string" && obj.conversation_id) {
         seenConvId = obj.conversation_id;
@@ -759,8 +796,10 @@ export class AgyEngine implements AgentEngine {
           const cmdLine = typeof params?.CommandLine === "string" ? params.CommandLine : "";
           const isRbUfaRun = tName === "run_command" && /\brb-ufa\b/.test(cmdLine);
           if (su.state === "ACTIVE") {
+            if (firstToolAt === null) firstToolAt = Date.now();
             if (!isRbUfaRun) pendingNativeTools.set(idx, { name: `agy:${tName}`, args: params });
           } else if (su.state === "DONE") {
+            lastToolEndAt = Date.now();
             pendingNativeTools.delete(idx);
             if (!isRbUfaRun) {
               const outStr = previewText(String(su.tool_info?.output ?? ""));
@@ -817,6 +856,7 @@ export class AgyEngine implements AgentEngine {
 
     try {
       touch();
+      if (opts.trackActive) this.activeAbort = abort;
       const plan = spawnPlan(bin, args);
       const exitPromise = new Promise<{ code: number | null; spawnError?: string }>((resolve) => {
         try {
@@ -898,6 +938,11 @@ export class AgyEngine implements AgentEngine {
 
       out.assistantText = String(finalResultObj?.response ?? streamedText ?? "").trim();
       out.elapsedMs = Date.now() - startedAt;
+      out.timings = {
+        ...(firstEventAt !== null ? { firstEventMs: firstEventAt - startedAt } : {}),
+        ...(firstToolAt !== null ? { firstToolMs: firstToolAt - startedAt } : {}),
+        ...(lastToolEndAt !== null ? { lastToolEndMs: lastToolEndAt - startedAt } : {}),
+      };
 
       if (out.aborted) {
         const pending = [...pendingBridgeTools.values(), ...pendingNativeTools.values()];
@@ -934,6 +979,7 @@ export class AgyEngine implements AgentEngine {
 
       return out;
     } finally {
+      if (opts.trackActive && this.activeAbort === abort) this.activeAbort = null;
       this.invocations.delete(invToken);
       clearTimeout(idleTimer);
       clearTimeout(ceilingTimer);

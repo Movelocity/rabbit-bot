@@ -48,6 +48,10 @@ export interface Config {
     longTaskWarnMs?: number;
     /** 执行器还活着但日志静默超过这个时长，就自动抓一次日志摘要；0 = 关闭，默认 5 分钟 */
     stuckWarnMs?: number;
+    /** 运行中收到新私聊/@消息的处理方式：steer（推荐：Pi 原生注入 / Agy 工具拦截）| queue（排队等本轮结束） */
+    onRunningMessage?: "steer" | "queue";
+    /** 是否允许用户在聊天发送 /stop 强制中止当前轮次或取消排队去抖（默认 true） */
+    stopCommand?: boolean;
   };
   send: {
     confirmWaitMs: number; confirmViaApi: boolean;

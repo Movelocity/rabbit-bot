@@ -141,7 +141,7 @@ test("PUT /v1/scheduler：合法值 200、写文件、改 cfg、调用 updateCon
 test("PUT /v1/scheduler：非法值 400，且不应用", async () => {
   const before = updates.length;
   const bad = [
-    { privateWakeMs: 0, groupWakeMs: 60000, taskWakeMs: 30000 },
+    { privateWakeMs: -1, groupWakeMs: 60000, taskWakeMs: 30000 },
     { privateWakeMs: 5000, groupWakeMs: -1, taskWakeMs: 30000 },
     { privateWakeMs: 5000, groupWakeMs: 60000, taskWakeMs: 86400001 },
     { privateWakeMs: "5000", groupWakeMs: 60000, taskWakeMs: 30000 },
@@ -153,6 +153,16 @@ test("PUT /v1/scheduler：非法值 400，且不应用", async () => {
   }
   assert.equal(updates.length, before, "非法值不该调用 updateConfig");
   assert.equal(cfg.scheduler.privateWakeMs, 12000);
+});
+
+test("PUT /v1/scheduler：私聊唤醒间隔允许填 0", async () => {
+  const r = await call("/v1/scheduler", {
+    method: "PUT",
+    body: JSON.stringify({ privateWakeMs: 0, groupWakeMs: 60000, taskWakeMs: 30000 }),
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body.data, { privateWakeMs: 0, groupWakeMs: 60000, taskWakeMs: 30000 });
+  assert.equal(cfg.scheduler.privateWakeMs, 0);
 });
 
 test("PUT /v1/scheduler：群聊唤醒间隔可以填 0（关闭群聊自动唤醒）", async () => {
@@ -248,4 +258,31 @@ test("POST /v1/tasks/:id/status：blocked 写任务事件但不立即 enqueue，
   assert.deepEqual([...wakes[0].pools], [task.task_pool_id]);
   assert.match(wakes[0].reasons[0], /任务事件 batch/);
   scheduler.stop();
+});
+
+test("GET/PUT /v1/scheduler/steer 与 POST /v1/wakes/abort 契约", async () => {
+  const got = await call("/v1/scheduler/steer");
+  assert.equal(got.status, 200);
+  assert.equal(got.body.data.onRunningMessage, "steer");
+  assert.equal(got.body.data.stopCommand, true);
+
+  const bad = await call("/v1/scheduler/steer", {
+    method: "PUT",
+    body: JSON.stringify({ onRunningMessage: "abort", stopCommand: true, confirmWaitMs: 0, pacingEnabled: false }),
+  });
+  assert.equal(bad.status, 400);
+
+  const saved = await call("/v1/scheduler/steer", {
+    method: "PUT",
+    body: JSON.stringify({ onRunningMessage: "queue", stopCommand: false, confirmWaitMs: 250, pacingEnabled: false }),
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.data.onRunningMessage, "queue");
+  assert.equal(saved.body.data.stopCommand, false);
+  assert.equal(saved.body.data.confirmWaitMs, 250);
+  assert.equal(saved.body.data.pacingEnabled, false);
+
+  const ab = await call("/v1/wakes/abort", { method: "POST", body: JSON.stringify({}) });
+  assert.equal(ab.status, 200);
+  assert.equal(ab.body.data.aborted, false);
 });

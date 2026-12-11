@@ -48,6 +48,7 @@
 - `knowledge`：可复用的流程、口径、排障经验，一次一篇。
 - `map`：业务对象、归属、依赖、影响面。
 - 项目上下文：`shared/projects/<key>/context.md`（项目是什么、仓库、规则、决策、坑）和 `plan.md`（目标、进行中、下一步）。任务结束后更新 `plan.md`。
+- 外部记录：`shared/issues/`（其他 Agent 分析后反向写入的问题与需求文档，按需读取或据此派任务）。
 {{business_block}}
 {{knowledge_block}}
 {{topics_rule}}

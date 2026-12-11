@@ -386,6 +386,18 @@ export interface SchedulerSettings {
   taskWakeMs: number;
 }
 
+export interface SteerSettings {
+  onRunningMessage: "steer" | "queue";
+  stopCommand: boolean;
+  confirmWaitMs: number;
+  pacingEnabled: boolean;
+}
+
+export interface SteerSettingsResponse extends SteerSettings {
+  adapter: UfaAdapter;
+  supports_steer: boolean;
+}
+
 export interface SchedulerStatus {
   /** 后端是否注入调度器；否时只有设置、没有运行态 */
   available: boolean;
@@ -405,6 +417,7 @@ export interface SchedulerStatus {
   tick_ms: number;
   active_tick_ms: number;
   active_window_ms: number;
+  running_wake?: { type: string; pools: string[]; started_at: number } | null;
 }
 
 /** 一轮唤醒的结果摘要：管理台用它发现「读了消息却一条没回」的异常。 */
@@ -417,6 +430,18 @@ export interface WakeLogView {
   ms: number;
   sentCount: number;
   read: { pool: string; seq: number; from: string; text: string }[];
+  timings?: {
+    debounceMs?: number;
+    queueWaitMs?: number;
+    prepareMs?: number;
+    firstEventMs?: number;
+    firstToolMs?: number;
+    firstSendMs?: number;
+    sendMs?: number;
+    tailAfterSendMs?: number;
+    e2eMs?: number;
+    totalMs?: number;
+  };
   error?: string;
 }
 
@@ -520,6 +545,95 @@ export interface MemoryReviewSettings {
   enabled: boolean;
   everyTurns: number;
   minIntervalSec: number;
+}
+
+export interface ProjectHygieneSettings {
+  enabled: boolean;
+  workdaysOnly: boolean;
+  hour: number;
+  minute: number;
+  windowMinutes: number;
+  planMaxBytes: number;
+  planMaxLines: number;
+  contextMaxBytes: number;
+  contextMaxLines: number;
+  workingMemoryMaxChars: number;
+  taskMinCount: number;
+  taskMinSpanDays: number;
+  taskHardCount: number;
+  cooldownDays: number;
+  maxProjectsPerNotify: number;
+  skillName: string;
+  recommendedExecutor: string;
+  recommendedModel: string;
+}
+
+export interface ProjectHygieneFinding {
+  slug: string;
+  title: string;
+  status: string;
+  hasMapObject: boolean;
+  planBytes: number;
+  planLines: number;
+  planDoneCount: number;
+  contextBytes: number;
+  contextLines: number;
+  historyExists: boolean;
+  historyBytes: number;
+  watermarkTaskId: number | null;
+  totalTaskCount: number;
+  unorganizedTaskCount: number;
+  taskSpanDays: number;
+  pendingHygieneTaskId: number | null;
+  triggered: boolean;
+  suppressed: "active-task" | "cooldown" | null;
+  notify: boolean;
+  score: number;
+  reasons: string[];
+}
+
+export interface ProjectHygieneResponse {
+  settings: ProjectHygieneSettings;
+  state: {
+    lastScanDay: string;
+    lastScanAt: number;
+    lastNotifyAt: number;
+    lastOutcome: string;
+  };
+  report: {
+    scannedAt: number;
+    day: string;
+    projects: ProjectHygieneFinding[];
+    workingMemory: {
+      path: string;
+      chars: number;
+      bytes: number;
+      lines: number;
+      limit: number;
+      systemLimit: number;
+      truncated: boolean;
+      pendingTaskId: number | null;
+      triggered: boolean;
+      suppressed: "active-task" | "cooldown" | null;
+      notify: boolean;
+      reason: string | null;
+    };
+    triggeredCount: number;
+    notifyProjects: ProjectHygieneFinding[];
+    recommendedWorker: {
+      executor: string;
+      model: string;
+      alternatives: string[];
+      reason: string;
+    };
+  };
+}
+
+export interface ProjectHygieneScanResult {
+  ran: boolean;
+  notified: boolean;
+  outcome: string;
+  report: ProjectHygieneResponse["report"] | null;
 }
 
 export interface WatchdogSettings {
@@ -758,6 +872,7 @@ export interface OutputEntry {
   kind: "file" | "dir";
   bytes?: number;
   mtime?: number;
+  title?: string;
 }
 
 export interface OutputFile {
@@ -777,5 +892,6 @@ export interface OutputNode {
   kind: "file" | "dir";
   bytes?: number;
   mtime?: number;
+  title?: string;
   children?: OutputNode[];
 }

@@ -19,6 +19,7 @@ description: rabbit-bot 项目技能组入口。处理 runtime/business 业务�
 | `reporting` | UFA / WA | 写汇报、验收产出、他问「做完了没 / 结果在哪」 | `reporting/SKILL.md` |
 | `product-manager` | UFA / WA / 人 | 需求说不清、判断这活能不能接、替项目把需求和验收定下来 | `product-manager/SKILL.md` |
 | `project-manager` | UFA / WA / 人 | 项目既定、需求砍不掉、要拆解放进时间、排优先级、管风险、按周汇报 | `project-manager/SKILL.md` |
+| `project-hygiene` | UFA / WA | 项目文档膨胀或历史任务跨度大，按三层冷热分层瘦身并建审批单交高质量 worker 整理 | `project-hygiene/SKILL.md` |
 | `requirement-methods` | UFA / WA / 人 | 要谈验收、判该不该做、定时间预算、砍范围——四份模板直接抄 | `requirement-methods/` |
 | `file-link` | UFA | 要把本地文件变成公网短链（「发我个链接」「这图给我看看」） | `file-link/SKILL.md` |
 | `deploy` | UFA / WA / 人 | 第一次部署、换机器重装、升级、pm2 / Docker 起不来、不接 IM 只想网页直聊、接飞书 | `deploy/SKILL.md` |

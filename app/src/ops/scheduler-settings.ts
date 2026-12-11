@@ -52,7 +52,8 @@ function pickMs(raw: unknown, key: keyof SchedulerSettings, opts: { allowZero?: 
 /** 校验并规范成三个毫秒值；错误里带字段名，供 API 直接回 400 */
 export function validateSchedulerSettings(raw: unknown): SchedulerSettings {
   return {
-    privateWakeMs: pickMs(raw, "privateWakeMs"),
+    // 私聊唤醒延迟允许 0（默认仍为 5000ms 以合并连发消息保准确）
+    privateWakeMs: pickMs(raw, "privateWakeMs", { allowZero: true }),
     // 群聊唤醒间隔允许 0：消息照常入池，只是不再自动唤醒
     groupWakeMs: pickMs(raw, "groupWakeMs", { allowZero: true }),
     taskWakeMs: pickMs(raw, "taskWakeMs"),

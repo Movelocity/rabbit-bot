@@ -72,8 +72,15 @@ export class Hub {
     shouldReview(poolId: string): boolean;
     propose(req: SendReviewRequest): Promise<ProposeResult>;
   };
+  /** 入站前置控制（/stop 强制打断、运行中 steer-in）；返回 true 表示已接管，不再进常规调度 */
+  onInboundControl?: (saved: StoredMessage, pool: Pool) => boolean;
   /** 每次 send 的回调（日志/测试）；seq 是最后一段消息的本地序号 */
-  onSent?: (poolId: string, text: string, seq?: number) => void;
+  onSent?: (
+    poolId: string,
+    text: string,
+    seq?: number,
+    timing?: { startedAt: number; finishedAt: number; pacingMs: number; confirmWaitMs: number },
+  ) => void;
   /** 被 takeUnread 消费掉、但还没喂给模型的图片消息（send 的"期间新消息"会顺带把游标推过图片） */
   private pendingMedia: StoredMessage[] = [];
 
@@ -160,6 +167,7 @@ export class Hub {
           : "群聊：等 tick";
     const who = this.store.userDisplayName(saved.platform, saved.sender_id) || saved.sender_name;
     this.log.info(`入池 ${saved.pool_id} #${saved.seq} ${who}: ${saved.text.slice(0, 60)}〔${where}〕`);
+    if (this.onInboundControl?.(saved, pool)) return saved;
     this.scheduler?.onMessage(
       saved.pool_id,
       urgent,
@@ -326,6 +334,8 @@ export class Hub {
     content: string,
     opts: { internal?: boolean; reviewed?: boolean; direct?: boolean } = {},
   ): Promise<SendOutcome> {
+    const sendStartedAt = Date.now();
+    let pacingMs = 0;
     const pool = this.store.resolvePool(poolRef);
     if (!pool) return { ok: false, error: `未知的池 ${poolRef}`, sentParts: [], newMessages: [] };
     const adapter = this.adapters.get(pool.platform);
@@ -335,7 +345,10 @@ export class Hub {
     // 节奏：想是一次想完的，发要一条一条发。系统提示不排队（那是通知，不是她说话）
     if (!opts.internal && !opts.direct && this.cfg.send.pacing?.enabled) {
       const wait = waitBefore(this.lastSendLen, this.lastSendAt, Date.now());
-      if (wait > 0) await sleep(wait);
+      if (wait > 0) {
+        pacingMs = wait;
+        await sleep(wait);
+      }
     }
 
     // 这期间他要是又说话了，这一句就先压住不发。
@@ -407,7 +420,8 @@ export class Hub {
       this.lastSendLen = visibleLen(content);
     }
 
-    await sleep(this.cfg.send.confirmWaitMs);
+    const confirmWaitMs = Math.max(0, this.cfg.send.confirmWaitMs);
+    if (confirmWaitMs > 0) await sleep(confirmWaitMs);
     let lastSeq = 0;
     for (const p of parts) {
       p.confirmed = adapter.confirm && (this.cfg.send.confirmViaApi || adapter.platform === "mock") ? await adapter.confirm(p.msgId) : true;
@@ -422,7 +436,12 @@ export class Hub {
       if (saved) lastSeq = saved.seq;
     }
     this.scheduler?.markActive();
-    this.onSent?.(pool.pool_id, content, lastSeq || undefined);
+    this.onSent?.(pool.pool_id, content, lastSeq || undefined, {
+      startedAt: sendStartedAt,
+      finishedAt: Date.now(),
+      pacingMs,
+      confirmWaitMs,
+    });
     // internal 的系统提示不能吃掉未读：它只是通知，用户的话还得等下次唤醒去读。
     // reviewed 是审核通过后的补发，此刻没有一轮 agent 在等返回值；吃掉未读会让新消息
     // 既没进下一轮 prompt、也不再触发唤醒。留着，交给调度器下一次唤醒去读。

@@ -24,6 +24,8 @@ export interface SchedulerDeps {
   dueSchedules?: (now: number) => Schedule[];
   /** 真正触发一条日程：由 App 推进 next_at，并把事件写进日程池 */
   fireSchedule?: (s: Schedule, now: number) => void;
+  /** 日程 tick 内置钩子（如框架定时扫描）：若写入了日程池事件返回 true，合成同轮 schedule 唤醒 */
+  onScheduleTick?: (now: number) => boolean;
   /** 共用日程池的 pool_id：一批日程触发后合成一次唤醒 */
   schedulePoolId?: string;
   log?: (msg: string) => void;
@@ -162,6 +164,15 @@ export class Scheduler {
   }
   isDebouncing(poolId: string) { return this.debounces.has(poolId); }
 
+  /** 取消指定池正在等待的去抖唤醒（如用户发送 /stop 时）。返回是否确实有待发去抖被取消。 */
+  cancelDebounce(poolId: string): boolean {
+    const db = this.debounces.get(poolId);
+    if (!db) return false;
+    this.d.clock.clearTimeout(db.timer);
+    this.debounces.delete(poolId);
+    return true;
+  }
+
   private fireDebounce(poolId: string, via: "timer" | "watchdog") {
     const db = this.debounces.get(poolId);
     this.debounces.delete(poolId);
@@ -170,7 +181,7 @@ export class Scheduler {
     try {
       if (this.d.isPaused()) { this.d.log?.(`paused: skip message wake ${poolId}`); return; }
       const now = this.d.clock.now();
-      const r = this.d.queue.enqueue(makeWake("message", [poolId], `${db.reason}（合并${db.count}条）`, [], now));
+      const r = this.d.queue.enqueue(makeWake("message", [poolId], `${db.reason}（合并${db.count}条）`, [], now, db.firstAt));
       const late = now - db.dueAt;
       this.d.log?.(`message wake ${poolId} ${r}${via === "watchdog" || late > (this.cfg.overdueGraceMs ?? 2000) ? `（看门狗补触发，迟到 ${Math.round(late / 1000)}s）` : ""}`);
     } catch (e) {
@@ -321,18 +332,29 @@ export class Scheduler {
    * 单条日程自己的周期仍由 cron 校验保证 ≥1 分钟。唤醒由运行队列串行处理。
    */
   private tickSchedules(via: "timer" | "watchdog"): number {
-    if (this.d.isPaused() || !this.d.dueSchedules) return this.scheduleIntervalMs();
+    if (this.d.isPaused()) return this.scheduleIntervalMs();
     const now = this.d.clock.now();
-    const due = this.d.dueSchedules(now);
-    if (!due.length) return this.scheduleIntervalMs();
+    const due = this.d.dueSchedules ? this.d.dueSchedules(now) : [];
+    let hookTriggered = false;
+    try {
+      hookTriggered = this.d.onScheduleTick?.(now) === true;
+    } catch (e) {
+      this.d.warn?.(`日程扩展检查出错：${(e as Error).message}`);
+    }
+    if (!due.length && !hookTriggered) return this.scheduleIntervalMs();
 
     for (const s of due) this.d.fireSchedule?.(s, now);
     if (this.d.schedulePoolId) {
+      const reasons: string[] = [];
+      if (due.length) reasons.push(`日程到点 ${due.length} 条`);
+      if (hookTriggered) reasons.push("项目整理检查触发");
       this.d.queue.enqueue(makeWake(
-        "schedule", [this.d.schedulePoolId], `日程到点 ${due.length} 条`, [], now,
+        "schedule", [this.d.schedulePoolId], reasons.join("；") || "日程到点", [], now,
       ));
     }
-    this.d.log?.(`日程触发 ${due.length} 条（${due.map((s) => `#${s.id}`).join(" ")}）${via === "watchdog" ? "（看门狗补触发）" : ""}`);
+    if (due.length) {
+      this.d.log?.(`日程触发 ${due.length} 条（${due.map((s) => `#${s.id}`).join(" ")}）${via === "watchdog" ? "（看门狗补触发）" : ""}`);
+    }
     return this.scheduleIntervalMs();
   }
 

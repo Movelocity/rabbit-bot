@@ -9,7 +9,7 @@ import { Empty, StatusText } from "../components/ui.tsx";
 import { SideNav, SideNavGroup, SideNavItem } from "../components/SideNav.tsx";
 import { TaskBoard } from "./work/TaskBoard.tsx";
 import { TaskDetail } from "./work/TaskDetail.tsx";
-import { OutputsBrowser } from "./work/OutputsBrowser.tsx";
+import { IssuesBrowser, OutputsBrowser } from "./work/OutputsBrowser.tsx";
 import { ProjectDocs, ProjectHeader } from "./work/ProjectPanel.tsx";
 import { ProjectTasks } from "./work/ProjectTasks.tsx";
 import { countFiles, flattenFiles, taskIdOfOutput } from "./work/FilePreview.tsx";
@@ -36,6 +36,15 @@ function OutputsIcon() {
   );
 }
 
+function IssuesIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={ICON_CLS}>
+      <path d="M3.5 2.5h6l3 3v8a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M9.5 2.5v3h3M5.5 8.5h5M5.5 11h3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 /** 只提示项目里当前有无待处理任务，不用绿色/百分比暗示项目完成。 */
 function ProjectDot({ summary }: { summary: TaskSummary }) {
   const cls = summary.blocked
@@ -56,13 +65,18 @@ export function WorkPage({ reloadSignal }: { reloadSignal: number }) {
   const taskId = work?.task;
   const projectSlug = work?.view === "project" ? work.slug : undefined;
   const outputPath = work?.view === "outputs" ? work.path ?? null : null;
+  const issuePath = work?.view === "issues" ? work.path ?? null : null;
 
   const [tasks, setTasks] = useState<TaskView[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [tree, setTree] = useState<OutputNode[]>([]);
+  const [outputsRoot, setOutputsRoot] = useState("");
+  const [issuesTree, setIssuesTree] = useState<OutputNode[]>([]);
+  const [issuesRoot, setIssuesRoot] = useState("");
   const [executors, setExecutors] = useState<ExecutorInfo[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [treeLoading, setTreeLoading] = useState(true);
+  const [issuesTreeLoading, setIssuesTreeLoading] = useState(true);
   const [status, setStatus] = useState<{ text: string; error?: boolean }>({ text: "" });
   const [boardViewMode, setBoardViewMode] = useState<"board" | "list">(() =>
     window.localStorage.getItem("rb.work.view") === "list" ? "list" : "board",
@@ -90,7 +104,12 @@ export function WorkPage({ reloadSignal }: { reloadSignal: number }) {
 
   const loadTree = useCallback(async () => {
     try {
-      setTree(await request<OutputNode[]>("/v1/outputs/tree"));
+      const [nextTree, root] = await Promise.all([
+        request<OutputNode[]>("/v1/outputs/tree"),
+        request<{ path: string }>("/v1/outputs/root").catch(() => null),
+      ]);
+      setTree(nextTree);
+      if (root?.path) setOutputsRoot(root.path);
     } catch (e) {
       setStatus({ text: `产出加载失败：${friendlyError(e)}`, error: true });
     } finally {
@@ -98,10 +117,25 @@ export function WorkPage({ reloadSignal }: { reloadSignal: number }) {
     }
   }, [request]);
 
+  const loadIssuesTree = useCallback(async () => {
+    try {
+      const [nextTree, root] = await Promise.all([
+        request<OutputNode[]>("/v1/issues/tree"),
+        request<{ path: string }>("/v1/issues/root").catch(() => null),
+      ]);
+      setIssuesTree(nextTree);
+      if (root?.path) setIssuesRoot(root.path);
+    } catch (e) {
+      setStatus({ text: `问题记录加载失败：${friendlyError(e)}`, error: true });
+    } finally {
+      setIssuesTreeLoading(false);
+    }
+  }, [request]);
+
   const loadAll = useCallback(async () => {
-    await Promise.all([loadTasks(false), loadProjects(), loadTree()]);
+    await Promise.all([loadTasks(false), loadProjects(), loadTree(), loadIssuesTree()]);
     setLoaded(true);
-  }, [loadTasks, loadProjects, loadTree]);
+  }, [loadTasks, loadProjects, loadTree, loadIssuesTree]);
 
   useEffect(() => {
     void loadAll();
@@ -122,7 +156,9 @@ export function WorkPage({ reloadSignal }: { reloadSignal: number }) {
   }, [reloadSignal, loadAll]);
 
   usePolling(() => loadTasks(true), 3000);
-  usePolling(() => loadTree(), 20000);
+  usePolling(async () => {
+    await Promise.all([loadTree(), loadIssuesTree()]);
+  }, 20000);
 
   // ---------- 派生数据：任务 ↔ 项目 ↔ 产出 ----------
   const tasksById = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
@@ -172,6 +208,7 @@ export function WorkPage({ reloadSignal }: { reloadSignal: number }) {
 
   const pendingAll = tasks.filter((t) => t.status === "pending_approval").length;
   const totalFiles = useMemo(() => countFiles(tree), [tree]);
+  const issuesTotalFiles = useMemo(() => countFiles(issuesTree), [issuesTree]);
 
   const openTask = (id: number) => {
     if (view === "project" && work?.slug) {
@@ -196,10 +233,24 @@ export function WorkPage({ reloadSignal }: { reloadSignal: number }) {
         treeLoading={treeLoading}
         tasks={tasksById}
         path={outputPath}
+        outputsRoot={outputsRoot}
         onSelectPath={(path) =>
           navigate({ tab: "work", view: "outputs", path }, { replace: true })
         }
         onOpenTask={(id) => openTask(id)}
+        reloadSignal={reloadSignal}
+      />
+    );
+  } else if (view === "issues") {
+    main = (
+      <IssuesBrowser
+        tree={issuesTree}
+        treeLoading={issuesTreeLoading}
+        path={issuePath}
+        issuesRoot={issuesRoot}
+        onSelectPath={(path) =>
+          navigate({ tab: "work", view: "issues", path }, { replace: true })
+        }
         reloadSignal={reloadSignal}
       />
     );
@@ -326,6 +377,14 @@ export function WorkPage({ reloadSignal }: { reloadSignal: number }) {
           icon={<OutputsIcon />}
           label="产出文件"
           count={totalFiles}
+        />
+        <SideNavItem
+          active={view === "issues"}
+          onClick={() => navigate({ tab: "work", view: "issues" }, { replace: true })}
+          icon={<IssuesIcon />}
+          label="问题记录"
+          title="外部 Agent 反向记录（shared/issues/）"
+          count={issuesTotalFiles}
         />
 
         {sortedProjects.length ? (

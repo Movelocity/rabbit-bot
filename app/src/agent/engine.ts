@@ -47,6 +47,14 @@ export interface RunResult {
   timeoutKind?: "idle" | "ceiling";
   /** 本轮实际耗时（毫秒） */
   elapsedMs?: number;
+  /** 分段耗时（相对于本轮进入引擎） */
+  timings?: {
+    firstEventMs?: number;
+    firstToolMs?: number;
+    lastToolEndMs?: number;
+  };
+  /** 本轮结束时仍留在 steering 队列、未被模型消费的消息文本（供调用方回退游标） */
+  unconsumedSteers?: string[];
 }
 
 export interface RunLimits {
@@ -63,6 +71,8 @@ export interface ImagePart { type: "image"; data: string; mimeType: string }
 export interface AgentEngine {
   /** 本会话里已经给过上下文的池（新会话时清空） */
   readonly seenPools: Set<string>;
+  /** 当前引擎是否支持运行中原生 Steer-in（把新消息安全插进正在运行的对话） */
+  readonly supportsSteer?: boolean;
   /** 新会话首轮需要带上的交接文档 */
   takePendingHandoff(): string | null;
   /** 本轮干净结束：把 takePendingHandoff 取走的交接标记为已消费 */
@@ -70,6 +80,10 @@ export interface AgentEngine {
   /** 本轮中止/报错：把取走的交接还原成未消费，下一轮还能用 */
   restorePendingHandoff(): void;
   run(prompt: string, limits: RunLimits, images?: ImagePart[]): Promise<RunResult>;
+  /** 运行中向当前活跃会话注入追加消息；返回 true 表示已被引擎接收并投递，false 表示不可注入 */
+  steer?(text: string, images?: ImagePart[]): Promise<boolean>;
+  /** 立即中止当前正在运行的轮次；返回 true 表示触发了中止 */
+  abortActive?(reason: string): boolean;
   /** 后台记忆梳理：独立临时会话，只给传入的工具（memory），用完即弃。 */
   review(prompt: string, limits: RunLimits, tools: ToolDefinition[], systemPrompt: string): Promise<RunResult>;
   /** 运行中换模型：丢掉现有会话，下一轮用新模型重建。 */
@@ -87,6 +101,8 @@ export interface PiEngineDeps {
   modelRuntime: ModelRuntime;
   /** 测试时用内存会话 */
   inMemorySessions?: boolean;
+  /** 运行时可传给 AgyEngine 的桥接副作用拦截钩子 */
+  beforeBridgeToolCall?: (toolName: string, args: unknown) => { block: boolean; message: string } | null;
   /** 每次 assistant message_end 记一条逐次用量；不要在这里做聚合，聚合由上层读表完成 */
   onUsage?: (u: {
     ts: number; model: string; cacheHit: number; cacheMiss: number;
@@ -101,7 +117,13 @@ const preview = (r: any): string => {
 
 export class PiEngine implements AgentEngine {
   readonly seenPools = new Set<string>();
+  readonly supportsSteer = true;
   private session: AgentSession | null = null;
+  private activeRun: {
+    session: AgentSession;
+    abort: (why: string) => void;
+    deliveredSteerTexts: Set<string>;
+  } | null = null;
   private pendingHandoff: string | null = null;
   private pendingHandoffId: number | null = null;
   /** 本轮已经从库里取走、但还没确认消费的交接：中止/报错时要还回去 */
@@ -233,7 +255,7 @@ export class PiEngine implements AgentEngine {
 
   async run(prompt: string, limits: RunLimits, images?: ImagePart[]): Promise<RunResult> {
     const s = await this.ensureSession();
-    const res = await this.runPrompt(s, prompt, limits, images);
+    const res = await this.runPrompt(s, prompt, limits, images, { trackActive: true });
     // 两条交接理由：
     // 1) 上下文快满了（单轮就会报错，得马上换）
     // 2) 这个 session 累计烧够了（还没满，但再聊下去每轮都变贵，主动换新）
@@ -322,17 +344,38 @@ export class PiEngine implements AgentEngine {
     return "";
   }
 
+  async steer(text: string, images?: ImagePart[]): Promise<boolean> {
+    const active = this.activeRun;
+    if (!active || active.session !== this.session || !active.session.isStreaming) return false;
+    try {
+      const outcome = await active.session.steer(text, images);
+      return outcome === "queued" || outcome === "handled";
+    } catch {
+      return false;
+    }
+  }
+
+  abortActive(reason = "user-interrupt"): boolean {
+    const active = this.activeRun;
+    if (!active) return false;
+    active.abort(reason);
+    return true;
+  }
+
   private async runPrompt(
     s: AgentSession,
     prompt: string,
     limits: RunLimits,
     images?: ImagePart[],
-    opts: { timeoutMs?: number; timeoutReason?: string } = {},
+    opts: { timeoutMs?: number; timeoutReason?: string; trackActive?: boolean } = {},
   ): Promise<RunResult> {
     const out: RunResult = { assistantText: "", toolCalls: [], llmCalls: 0, tokens: 0, rawTokens: 0, cost: 0, cacheHit: 0, cacheMiss: 0, outTokens: 0, aborted: false };
     const n0 = s.messages.length;
     const pendingArgs = new Map<string, { name: string; args: unknown }>();
     const startedAt = Date.now();
+    let firstEventAt: number | null = null;
+    let firstToolAt: number | null = null;
+    let lastToolEndAt: number | null = null;
     // 超时是「空转」超时：每个事件（流式输出、工具开始/结束、一条消息结束）都算进展并重新计时，
     // 所以长但在动的轮次不会被误杀；真卡住（模型不出字、工具不返回）才会 idle 超时。
     // 另有绝对上限 turnMaxMs，防止一直有进展却永不结束。
@@ -361,10 +404,22 @@ export class PiEngine implements AgentEngine {
       idleTimer = setTimeout(() => abort(timeoutReason, "idle"), idleMs);
     };
     const ceilingTimer = setTimeout(() => abort(timeoutReason, "ceiling"), maxMs);
+    const deliveredSteerTexts = new Set<string>();
     const unsub = s.subscribe((ev: any) => {
       touch();
-      if (ev.type === "tool_execution_start") pendingArgs.set(ev.toolCallId, { name: ev.toolName, args: ev.args });
-      else if (ev.type === "tool_execution_end") {
+      if (firstEventAt === null) firstEventAt = Date.now();
+      if (ev.type === "message_start" && ev.message?.role === "user") {
+        const content = ev.message.content;
+        const msgText = Array.isArray(content)
+          ? content.map((c: any) => (c?.type === "text" ? String(c.text ?? "") : "")).join("")
+          : typeof content === "string" ? content : "";
+        if (msgText) deliveredSteerTexts.add(msgText);
+      }
+      if (ev.type === "tool_execution_start") {
+        if (firstToolAt === null) firstToolAt = Date.now();
+        pendingArgs.set(ev.toolCallId, { name: ev.toolName, args: ev.args });
+      } else if (ev.type === "tool_execution_end") {
+        lastToolEndAt = Date.now();
         const r = preview(ev.result);
         const ok = (ev.result as { details?: { ok?: unknown } } | undefined)?.details?.ok;
         out.toolCalls.push({ name: ev.toolName, args: pendingArgs.get(ev.toolCallId)?.args, result: r, isError: ev.isError, ...(typeof ok === "boolean" ? { ok } : {}) });
@@ -405,6 +460,9 @@ export class PiEngine implements AgentEngine {
       }
     });
     touch();
+    if (opts.trackActive) {
+      this.activeRun = { session: s, abort, deliveredSteerTexts };
+    }
     try {
       const promptDone = s.prompt(prompt, images?.length ? { images } : undefined)
         .then(() => "done" as const, (e) => {
@@ -420,6 +478,9 @@ export class PiEngine implements AgentEngine {
         void promptDone.catch(() => undefined);
       }
     } finally {
+      if (opts.trackActive && this.activeRun?.session === s) {
+        this.activeRun = null;
+      }
       clearTimeout(idleTimer);
       clearTimeout(ceilingTimer);
       if (hardTimer) clearTimeout(hardTimer);
@@ -440,6 +501,13 @@ export class PiEngine implements AgentEngine {
     }
     out.assistantText = this.lastAssistantTextSince(s, n0);
     out.elapsedMs = Date.now() - startedAt;
+    out.timings = {
+      ...(firstEventAt !== null ? { firstEventMs: firstEventAt - startedAt } : {}),
+      ...(firstToolAt !== null ? { firstToolMs: firstToolAt - startedAt } : {}),
+      ...(lastToolEndAt !== null ? { lastToolEndMs: lastToolEndAt - startedAt } : {}),
+    };
+    const leftSteers = opts.trackActive ? s.getSteeringMessages?.() ?? [] : [];
+    if (leftSteers.length) out.unconsumedSteers = [...leftSteers];
     if (out.aborted && pendingArgs.size) out.pendingTools = [...pendingArgs.values()];
     return out;
   }
@@ -514,6 +582,7 @@ export class SwitchableEngine implements AgentEngine {
         model: this.d.model,
         inMemorySessions: this.d.inMemorySessions,
         agyBin: this.d.agyBin,
+        beforeBridgeToolCall: this.d.beforeBridgeToolCall,
         onUsage: this.d.onUsage,
       });
     }
@@ -548,8 +617,22 @@ export class SwitchableEngine implements AgentEngine {
     this.current().restorePendingHandoff();
   }
 
+  get supportsSteer(): boolean {
+    return this.current().supportsSteer === true;
+  }
+
   run(prompt: string, limits: RunLimits, images?: ImagePart[]): Promise<RunResult> {
     return this.current().run(prompt, limits, images);
+  }
+
+  steer(text: string, images?: ImagePart[]): Promise<boolean> {
+    const cur = this.current();
+    return cur.steer ? cur.steer(text, images) : Promise.resolve(false);
+  }
+
+  abortActive(reason = "user-interrupt"): boolean {
+    const cur = this.current();
+    return cur.abortActive ? cur.abortActive(reason) : false;
   }
 
   review(prompt: string, limits: RunLimits, tools: ToolDefinition[], systemPrompt: string): Promise<RunResult> {

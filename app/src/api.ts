@@ -52,7 +52,8 @@ import { listPrompts, markFreshSession, readPersona, readPrompt, writePersona, w
 import { imageRoots, listImages, resolveImagePath } from "./ops/images.ts";
 import { fetchWeb, searchWeb } from "./ops/web.ts";
 import { listSandboxFiles, readSandboxFile, writeSandboxFile } from "./ops/exec.ts";
-import { listOutputs, listOutputTree, readOutput, readOutputRaw } from "./ops/outputs.ts";
+import { listOutputs, listOutputTree, outputsRoot, readOutput, readOutputRaw } from "./ops/outputs.ts";
+import { issuesRoot, listIssues, listIssueTree, readIssue, readIssueRaw } from "./ops/issues.ts";
 import { readWorkingMemory } from "./core/working-memory.ts";
 import {
   effectiveModelSettings, normalizeChoice, pickTargetForAdapter, saveModelSettings, MAX_MODEL_CHOICES, type ModelSettings,
@@ -77,8 +78,15 @@ import {
   applySchedulerSettings, effectiveSchedulerSettings, saveSchedulerSettings, validateSchedulerSettings,
 } from "./ops/scheduler-settings.ts";
 import {
+  applySteerSettings, effectiveSteerSettings, saveSteerSettings, validateSteerSettings,
+} from "./ops/steer-settings.ts";
+import {
   effectiveMemoryReviewSettings, saveMemoryReviewSettings, validateMemoryReviewSettings,
 } from "./ops/memory-review.ts";
+import {
+  effectiveProjectHygieneSettings, loadProjectHygieneState, runProjectHygieneScan,
+  saveProjectHygieneSettings, scanProjectHygiene, validateProjectHygieneSettings,
+} from "./ops/project-hygiene.ts";
 import {
   applyWatchdogSettings, effectiveWatchdogSettings, saveWatchdogSettings, validateWatchdogSettings,
 } from "./ops/watchdog-settings.ts";
@@ -117,10 +125,16 @@ export interface ApiDeps {
   /** 调度器：Web 保存调度设置后调用 updateConfig 立即生效；日程变更后叫它马上重查 */
   scheduler?: Pick<Scheduler, "updateConfig"> &
     Partial<Pick<Scheduler, "notifyScheduleChange" | "stats">>;
+  /** 手动触发项目整理建议写入日程池后，立刻唤醒日程处理 */
+  enqueueSchedule?: () => void;
   /** 管理台换主模型：由 App 负责校验凭据、持久化并重建会话 */
   switchModel?: (provider: string, model: string) => Promise<ModelSettings>;
   /** 管理台可选模型：返回当前有凭据的模型 */
   listModels?: () => Promise<{ provider: string; model: string; name: string }[]>;
+  /** 管理台手动中止当前正在运行的唤醒 */
+  abortActiveWake?: (reason?: string) => { aborted: boolean; wakeType: string | null };
+  /** 查询当前是否有正在运行的唤醒 */
+  activeWakeSummary?: () => { type: string; pools: string[]; started_at: number } | null;
   /** 宿主机审批闸门：Web 裁决后让正在等的那条立刻放行/拒绝 */
   hostGate?: {
     readonly pendingRowId: number | null;
@@ -309,6 +323,7 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
   const responseCache = new Map<string, { at: number; body: string }>();
   const CACHE_TTL: [RegExp, number][] = [
     [/^\/v1\/outputs\/tree$/, 3_000],
+    [/^\/v1\/issues\/tree$/, 3_000],
     [/^\/v1\/tasks\/stats$/, 30_000],
     [/^\/v1\/usage$/, 5_000],
     [/^\/v1\/approvals$/, 1_000],
@@ -498,11 +513,16 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
               read: Array.isArray(w.read)
                 ? w.read.map((r: any) => ({ pool: r.pool, seq: r.seq, from: r.from, text: r.text }))
                 : [],
+              ...(w.timings && typeof w.timings === "object" ? { timings: w.timings } : {}),
               error: w.error,
             }));
             return reply(200, wakes);
           }
-          throw new HttpError(404, "用法：GET /v1/wakes?limit=20");
+          if (parts.length === 3 && parts[2] === "abort" && method === "POST") {
+            const out = d.abortActiveWake?.("user-interrupt") ?? { aborted: false, wakeType: null };
+            return reply(200, { aborted: out.aborted, wake_type: out.wakeType });
+          }
+          throw new HttpError(404, "用法：GET /v1/wakes?limit=20、POST /v1/wakes/abort");
         }
         case "llm-logs": {
           if (parts.length === 2 && method === "GET") {
@@ -1319,7 +1339,30 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
               tick_ms: d.cfg.scheduler.tickMs,
               active_tick_ms: d.cfg.scheduler.activeTickMs,
               active_window_ms: d.cfg.scheduler.activeWindowMs,
+              running_wake: d.activeWakeSummary?.() ?? null,
             });
+          }
+          if (parts.length === 3 && parts[2] === "steer") {
+            const ms = effectiveModelSettings(d.cfg);
+            const meta = { adapter: ms.adapter, supports_steer: ms.adapter === "pi" };
+            if (method === "GET") {
+              return reply(200, { ...effectiveSteerSettings(d.cfg), ...meta });
+            }
+            if (method === "PUT") {
+              let settings;
+              try {
+                settings = validateSteerSettings(body);
+              } catch (e) {
+                throw new HttpError(400, (e as Error).message);
+              }
+              try {
+                saveSteerSettings(d.cfg, settings);
+              } catch (e) {
+                throw new HttpError(500, `写入纠偏与发送设置失败：${(e as Error).message}`);
+              }
+              applySteerSettings(d.cfg, settings);
+              return reply(200, { ...effectiveSteerSettings(d.cfg), ...meta });
+            }
           }
           if (parts.length === 3 && parts[2] === "paused" && (method === "PUT" || method === "POST")) {
             if (typeof body.paused !== "boolean") {
@@ -1350,7 +1393,7 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
             });
             return reply(200, effectiveSchedulerSettings(d.cfg));
           }
-          throw new HttpError(404, "用法：GET|PUT /v1/scheduler、GET /v1/scheduler/status、PUT /v1/scheduler/paused");
+          throw new HttpError(404, "用法：GET|PUT /v1/scheduler、GET /v1/scheduler/status、GET|PUT /v1/scheduler/steer、PUT /v1/scheduler/paused");
         }
         case "adapters": {
           // 机器人列表：目前只有飞书，后续 IM 适配器接进来时在这里追加摘要
@@ -1470,6 +1513,38 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
             return reply(200, effectiveMemoryReviewSettings(d.cfg));
           }
           throw new HttpError(404, "用法：GET|PUT /v1/memory-review");
+        }
+        case "project-hygiene": {
+          if (parts.length === 2 && method === "GET") {
+            const settings = effectiveProjectHygieneSettings(d.cfg);
+            const state = loadProjectHygieneState(d.cfg);
+            const report = scanProjectHygiene(d.store, d.cfg, settings, Date.now(), state);
+            return reply(200, { settings, state, report });
+          }
+          if (parts.length === 2 && method === "PUT") {
+            let settings;
+            try {
+              settings = validateProjectHygieneSettings(body);
+            } catch (e) {
+              throw new HttpError(400, (e as Error).message);
+            }
+            try {
+              saveProjectHygieneSettings(d.cfg, settings);
+            } catch (e) {
+              throw new HttpError(500, `写入项目定期整理设置失败：${(e as Error).message}`);
+            }
+            const effective = effectiveProjectHygieneSettings(d.cfg);
+            const state = loadProjectHygieneState(d.cfg);
+            const report = scanProjectHygiene(d.store, d.cfg, effective, Date.now(), state);
+            return reply(200, { settings: effective, state, report });
+          }
+          if (parts.length === 3 && parts[2] === "scan" && method === "POST") {
+            const dryRun = body.dryRun === true;
+            const res = runProjectHygieneScan(d.store, d.cfg, { force: true, dryRun });
+            if (res.notified) d.enqueueSchedule?.();
+            return reply(200, res);
+          }
+          throw new HttpError(404, "用法：GET|PUT /v1/project-hygiene、POST /v1/project-hygiene/scan");
         }
         case "send-review": {
           if (parts.length === 2 && method === "GET") {
@@ -1781,18 +1856,39 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
           }
           throw new HttpError(404, "用法：GET|PUT /v1/business、GET /v1/business/lint（只读检查）");
         }
-        case "outputs": {
+        case "outputs":
+        case "issues": {
+          const ops = parts[1] === "issues"
+            ? {
+              prefix: "/v1/issues",
+              list: listIssues,
+              tree: listIssueTree,
+              root: issuesRoot,
+              file: readIssue,
+              raw: readIssueRaw,
+            }
+            : {
+              prefix: "/v1/outputs",
+              list: listOutputs,
+              tree: listOutputTree,
+              root: outputsRoot,
+              file: readOutput,
+              raw: readOutputRaw,
+            };
           if (parts.length === 2 && method === "GET") {
-            return reply(200, listOutputs(d.cfg, url.searchParams.get("path") ?? ""));
+            return reply(200, ops.list(d.cfg, url.searchParams.get("path") ?? ""));
           }
           if (parts.length === 3 && parts[2] === "tree" && method === "GET") {
-            return reply(200, listOutputTree(d.cfg));
+            return reply(200, ops.tree(d.cfg));
+          }
+          if (parts.length === 3 && parts[2] === "root" && method === "GET") {
+            return reply(200, { path: ops.root(d.cfg) });
           }
           if (parts.length === 3 && parts[2] === "file" && method === "GET") {
-            return reply(200, readOutput(d.cfg, url.searchParams.get("path") ?? ""));
+            return reply(200, ops.file(d.cfg, url.searchParams.get("path") ?? ""));
           }
           if (parts.length === 3 && parts[2] === "raw" && method === "GET") {
-            const raw = readOutputRaw(d.cfg, url.searchParams.get("path") ?? "");
+            const raw = ops.raw(d.cfg, url.searchParams.get("path") ?? "");
             res.writeHead(200, {
               "content-type": raw.mime,
               "content-length": raw.buffer.length,
@@ -1800,7 +1896,7 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
             });
             return res.end(raw.buffer);
           }
-          throw new HttpError(404, "用法：GET /v1/outputs?path=、GET /v1/outputs/tree、GET /v1/outputs/file?path=、GET /v1/outputs/raw?path=");
+          throw new HttpError(404, `用法：GET ${ops.prefix}?path=、GET ${ops.prefix}/tree、GET ${ops.prefix}/root、GET ${ops.prefix}/file?path=、GET ${ops.prefix}/raw?path=`);
         }
         case "working-memory": {
           if (parts.length === 2 && method === "GET") {

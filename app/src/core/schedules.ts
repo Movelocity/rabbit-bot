@@ -48,6 +48,37 @@ export function appendScheduleEvent(store: Store, s: Schedule, firedAt: number):
   return stored;
 }
 
+/** 往常驻日程池写一条系统提醒消息（例如框架定期巡检建议），供后续统一唤醒 UFA 处理。 */
+export function appendScheduleSystemMessage(
+  store: Store,
+  text: string,
+  opts: { ts: number; msgIdPrefix?: string; meta?: Record<string, unknown> },
+): StoredMessage {
+  const cleanText = String(text ?? "").trim();
+  if (!cleanText) throw new Error("日程池系统消息内容不能为空");
+  ensureSchedulePool(store);
+  const prefix = String(opts.msgIdPrefix ?? "sys").trim() || "sys";
+  const stored = store.insertMessage({
+    platform: SCHEDULE_POOL_PLATFORM,
+    external_chat_id: SCHEDULE_POOL_EXTERNAL_ID,
+    pool_kind: "schedule",
+    pool_title: SCHEDULE_POOL_TITLE,
+    msg_id: `schedule-${prefix}-${opts.ts}-${crypto.randomUUID().slice(0, 8)}`,
+    sender_id: "system",
+    sender_name: "系统",
+    ts: opts.ts,
+    text: cleanText,
+    reply_to: null,
+    mentions: [],
+    is_mention_me: false,
+    media_type: "text",
+    from_self: false,
+    ...(opts.meta ? { meta: opts.meta } : {}),
+  });
+  if (!stored) throw new Error("日程池系统消息写入失败");
+  return stored;
+}
+
 export const MIN_SCHEDULE_GAP_MS = 60_000;
 export const SCHEDULE_STATUSES: ScheduleStatus[] = ["active", "cancelled", "done"];
 export function isScheduleStatus(v: string): v is ScheduleStatus {

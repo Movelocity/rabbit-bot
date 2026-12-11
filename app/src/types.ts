@@ -81,6 +81,8 @@ export interface Wake {
   planFires: { planId: number; fireTs: number }[];
   reasons: string[];
   enqueuedAt: number;
+  /** 本次唤醒最早触发消息的本地入池时间（用于计算去抖与端到端耗时） */
+  firstInboundAt?: number;
 }
 
 export type ScheduleKind = "cron" | "delay";

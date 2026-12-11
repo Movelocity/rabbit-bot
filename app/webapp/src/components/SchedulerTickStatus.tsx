@@ -10,6 +10,7 @@ export function SchedulerTickStatus() {
   const request = useApi();
   const [status, setStatus] = useState<SchedulerStatus | null>(null);
   const [failed, setFailed] = useState(false);
+  const [aborting, setAborting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [offset, setOffset] = useState(0);
 
@@ -55,6 +56,16 @@ export function SchedulerTickStatus() {
           ? "已暂停"
           : countdown(remain);
 
+  const abortRunning = async () => {
+    setAborting(true);
+    try {
+      await request("/v1/wakes/abort", { method: "POST", body: {} });
+      await load();
+    } catch { /* 下一次轮询会刷新真实状态 */ } finally {
+      setAborting(false);
+    }
+  };
+
   return (
     <div className="group relative flex flex-none items-center gap-1.5 text-[12.5px] text-muted">
       <span
@@ -67,6 +78,17 @@ export function SchedulerTickStatus() {
       <span className="whitespace-nowrap font-mono text-[12px] font-semibold tabular-nums text-accent-ink">
         {text}
       </span>
+      {status?.running_wake ? (
+        <button
+          type="button"
+          disabled={aborting}
+          onClick={() => void abortRunning()}
+          title={`正在处理 ${status.running_wake.type}，点击强制中止本轮`}
+          className="whitespace-nowrap rounded-full border border-rose/40 bg-rose-soft px-1.5 py-px text-[10px] font-semibold text-bad transition hover:bg-rose/20 disabled:opacity-60"
+        >
+          {aborting ? "中止中…" : "中止本轮"}
+        </button>
+      ) : null}
       {status?.paused ? (
         <span className="whitespace-nowrap rounded-full border border-amber/40 bg-amber-soft px-1.5 py-px text-[10px] font-semibold text-amber max-[900px]:hidden">
           已暂停

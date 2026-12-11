@@ -35,10 +35,10 @@ import { ApprovalGate } from "./core/approval.ts";
 import { TaskApprovalGate, formatTaskApprovalText, taskApprovalTimeoutMs, type TaskApprovalOutcome, type TaskApprovalTarget } from "./core/task-approval.ts";
 import { SendReviewGate, resolveSendReviewConfig } from "./core/send-review.ts";
 import { effectiveSendReviewSettings, mainPoolId, reviewRequiredFor } from "./ops/send-review-settings.ts";
-import { systemPrompt, wakePrompt } from "./agent/prompt.ts";
+import { fmtGrouped, fmtMsg, fmtMessages, poolLabel, systemPrompt, wakePrompt } from "./agent/prompt.ts";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import type { StoredMessage, Wake } from "./types.ts";
+import type { Pool, StoredMessage, Wake } from "./types.ts";
 import { resolvePrimaryPool } from "./core/primary-pool.ts";
 import { businessDir, ensureSharedWorkspace, runtimeDir, sharedDir } from "./core/runtime.ts";
 import { ensureWorkingMemory } from "./core/working-memory.ts";
@@ -48,6 +48,7 @@ import {
   effectiveMemoryReviewSettings, loadMemoryReviewState, memoryReviewDue, saveMemoryReviewState,
   type MemoryReviewState,
 } from "./ops/memory-review.ts";
+import { runProjectHygieneScan } from "./ops/project-hygiene.ts";
 import { effectiveWatchdogSettings } from "./ops/watchdog-settings.ts";
 import { effectiveWebChat } from "./core/web-auth.ts";
 
@@ -200,6 +201,14 @@ export class App {
   private silenceReason: string | null = null;
   /** 本轮 send 成功次数 */
   private sendsThisTurn = 0;
+  /** 本轮发送各段耗时（统计 firstSendMs / sendMs / tailAfterSendMs） */
+  private turnSendTimings: { startedAt: number; finishedAt: number; pacingMs: number; confirmWaitMs: number }[] = [];
+  /** 本轮开始前各池的游标快照（供报错/中止回滚与 steer-in 共享） */
+  private turnCursorsBefore = new Map<string, number>();
+  /** 本轮通过 PiEngine.steer 注入的消息记录（用于核对是否被消费及记入日志） */
+  private steeredThisTurn: { poolId: string; seq: number; prevCursor: number; text: string }[] = [];
+  /** 本轮是否已被用户显式打断（/stop 或管理台中止） */
+  private interruptedWake = false;
   /** 中止回滚重试的记账：pool → 最近一次回滚到的 seq 和已重试次数；成功发出后清掉 */
   private abortRetries = new Map<string, { seq: number; count: number }>();
   /** 中止重试的接续说明：pool → 上一轮做到哪一步（程序整理）；下一轮带上这个池时取走 */
@@ -256,6 +265,18 @@ export class App {
         onReject: (task, by) => this.rejectTaskFromChat(task, by),
         onTimeout: (task) => this.timeoutTaskFromChat(task),
       },
+      {
+        // 审批提示 id 落 kv：重启后会重发提示，但主人贴的是上一次那条，也得认
+        load: (taskId) => {
+          try {
+            const raw = this.store.getKv(`task_approval_prompts:${taskId}`);
+            const list = raw ? JSON.parse(raw) : [];
+            return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : [];
+          } catch { return []; }
+        },
+        save: (taskId, ids) => this.store.setKv(`task_approval_prompts:${taskId}`, JSON.stringify(ids)),
+        clear: (taskId) => this.store.setKv(`task_approval_prompts:${taskId}`, "[]"),
+      },
     );
     const sendReviewCfg = resolveSendReviewConfig(cfg);
     this.sendReview = new SendReviewGate(
@@ -298,6 +319,13 @@ export class App {
         appendScheduleEvent(this.store, s, now);
         if (updated) this.log.info(`日程 #${s.id}「${s.title}」下一次 ${updated.next_at}（${updated.status}）`);
       },
+      onScheduleTick: (now) => {
+        const res = runProjectHygieneScan(this.store, cfg, { now });
+        if (res.ran) {
+          this.log.info(`项目定期整理扫描 → ${res.outcome}`);
+        }
+        return res.notified;
+      },
       schedulePoolId: ensureSchedulePool(this.store),
       log: (m) => this.log.info(`[sched] ${m}`), warn: (m) => this.log.warn(`[sched] ${m}`),
     });
@@ -336,8 +364,10 @@ export class App {
     this.engine = new SwitchableEngine({
       cfg, store: this.store, log: this.log, tools, systemPrompt: () => systemPrompt(cfg, this.emoji.commonIds(), this.store),
       model: o.model, modelRuntime: o.modelRuntime, inMemorySessions: o.inMemorySessions, agyBin: o.agyBin,
+      beforeBridgeToolCall: (toolName, args) => this.guardBridgeToolCall(toolName, args),
       onUsage: (u) => this.store.addUsageEvent({ ...u, source: "llm" }),
     });
+    this.hub.onInboundControl = (saved, pool) => this.handleInboundControl(saved, pool);
     this.watchdog = new AgentWatchdog({
       clock: this.clock, store: this.store, log: this.log,
       settings: () => effectiveWatchdogSettings(cfg),
@@ -345,9 +375,165 @@ export class App {
       review: (poolId, lastSelf) => this.reviewWithWatchdog(poolId, lastSelf),
       nudge: (poolId, reason) => this.nudgeFromWatchdog(poolId, reason),
     });
-    this.hub.onSent = (poolId, _text, seq) => {
+    this.hub.onSent = (poolId, _text, seq, timing) => {
       const sentSeq = seq ?? this.store.lastSelfMessageRow(poolId)?.seq ?? 0;
       this.watchdog.onSent(poolId, sentSeq, this.clock.now());
+      if (timing) this.turnSendTimings.push(timing);
+    };
+  }
+
+  /** 管理台手动中止当前正在运行的唤醒（不进入自动重试）。 */
+  abortActiveWake(reason = "user-interrupt"): { aborted: boolean; wakeType: string | null } {
+    const active = this.activeWake;
+    if (!active) return { aborted: false, wakeType: null };
+    this.interruptedWake = true;
+    const aborted = this.engine.abortActive?.(reason) ?? false;
+    if (aborted) this.log.info(`管理台已触发中止当前唤醒（${active.type}，reason=${reason}）`);
+    return { aborted, wakeType: active.type };
+  }
+
+  /** 当前是否正在运行唤醒（供管理台查询，决定是否显示中止入口）。 */
+  activeWakeSummary(): { type: string; pools: string[]; started_at: number } | null {
+    if (!this.activeWake) return null;
+    return {
+      type: this.activeWake.type,
+      pools: [...this.activeWake.pools],
+      started_at: this.activeWake.enqueuedAt,
+    };
+  }
+
+  private handleInboundControl(saved: StoredMessage, pool: Pool): boolean {
+    const cfg = this.o.cfg;
+    const groupWakeOff = pool.kind === "group" && (cfg.scheduler.tickMs ?? 0) <= 0;
+    const stopEnabled = cfg.scheduler.stopCommand !== false;
+    const isStop = stopEnabled
+      && saved.media_type === "text"
+      && saved.text.trim().toLowerCase() === "/stop"
+      && !groupWakeOff
+      && (pool.kind === "private" || saved.is_mention_me);
+    if (isStop) {
+      const hadDebounce = this.scheduler.cancelDebounce(saved.pool_id);
+      const hadQueued = this.queue.removePool(saved.pool_id);
+      let abortedActive = false;
+      if (this.activeWake) {
+        this.interruptedWake = true;
+        abortedActive = this.engine.abortActive?.("user-interrupt") ?? false;
+      }
+      this.store.advanceCursor(saved.pool_id, saved.seq);
+      const reply = abortedActive
+        ? "已中止当前轮次。"
+        : (hadDebounce || hadQueued)
+          ? "已取消等待中的消息处理。"
+          : "当前没有正在进行的响应。";
+      this.log.info(`收到 /stop（${this.store.poolAlias(saved.pool_id)} #${saved.seq}）→ ${reply}`);
+      void this.hub.sendSystem(pool.platform, pool.external_id, reply, { remember: true }).catch((e) => {
+        this.log.warn(`/stop 回执发送失败：${(e as Error).message}`);
+      });
+      return true;
+    }
+
+    const urgent = !groupWakeOff && saved.media_type !== "reaction" && (pool.kind === "private" || saved.is_mention_me);
+    const steerOn = (cfg.scheduler.onRunningMessage ?? "steer") === "steer";
+    if (urgent && steerOn && this.activeWake && !this.interruptedWake && this.engine.supportsSteer && this.engine.steer) {
+      const reason = pool.kind === "private" ? "私聊新消息" : "群聊被@";
+      void this.trySteerInbound(saved, pool, reason).catch((e) => {
+        this.log.warn(`steer-in 异常，回退普通调度：${(e as Error).message}`);
+        this.scheduler.onMessage(
+          saved.pool_id,
+          true,
+          reason,
+          pool.kind === "private" ? "private" : "group",
+          pool.kind === "group" && saved.is_mention_me,
+        );
+      });
+      return true;
+    }
+    return false;
+  }
+
+  private async trySteerInbound(saved: StoredMessage, pool: Pool, reason: string): Promise<void> {
+    if (!this.activeWake || this.interruptedWake || !this.engine.steer) {
+      this.scheduler.onMessage(
+        saved.pool_id, true, reason, pool.kind === "private" ? "private" : "group",
+        pool.kind === "group" && saved.is_mention_me,
+      );
+      return;
+    }
+    const prevCursor = this.store.getCursor(saved.pool_id);
+    const parts: string[] = [];
+    if (!this.engine.seenPools.has(saved.pool_id) && pool.kind !== "schedule") {
+      const ctx = this.store.recentMessages(saved.pool_id, this.o.cfg.context.recentContextMessages, saved.seq - 1);
+      if (ctx.length) {
+        parts.push(`近期上下文 [${poolLabel(this.store, pool)}]：\n${fmtMessages(this.store, ctx, false).join("\n")}`);
+      }
+    }
+    parts.push(`[补充新消息 · ${poolLabel(this.store, pool)}]\n${fmtMsg(this.store, saved, true)}`);
+    const steerText = parts.join("\n\n");
+    const picked = saved.media_type === "image" && saved.attachment
+      ? pickImageEntries([saved], this.o.cfg.media.maxImagesInContext)
+      : [];
+    const images = picked.map((p) => p.image);
+
+    const ok = await this.engine.steer(steerText, images.length ? images : undefined);
+    if (!ok) {
+      this.scheduler.onMessage(
+        saved.pool_id, true, reason, pool.kind === "private" ? "private" : "group",
+        pool.kind === "group" && saved.is_mention_me,
+      );
+      return;
+    }
+    if (!this.turnCursorsBefore.has(saved.pool_id)) {
+      this.turnCursorsBefore.set(saved.pool_id, prevCursor);
+    }
+    this.store.advanceCursor(saved.pool_id, saved.seq);
+    this.engine.seenPools.add(saved.pool_id);
+    this.currentUnread.push(saved);
+    this.steeredThisTurn.push({ poolId: saved.pool_id, seq: saved.seq, prevCursor, text: steerText });
+    this.log.info(`steer-in 已注入活跃会话：${this.store.poolAlias(saved.pool_id)} #${saved.seq}`);
+  }
+
+  /** AgyEngine 工具桥接预检：有副作用的写入/建单前先看有没有新到达的用户消息，防止基于旧前提做错事。 */
+  private guardBridgeToolCall(toolName: string, args: unknown): { block: boolean; message: string } | null {
+    if ((this.o.cfg.scheduler.onRunningMessage ?? "steer") !== "steer") return null;
+    if (this.interruptedWake) {
+      return { block: true, message: "本轮已被用户中止，请停止后续操作。" };
+    }
+    const a = (args && typeof args === "object") ? (args as Record<string, unknown>) : {};
+    const action = typeof a.action === "string" ? a.action.trim().toLowerCase() : "";
+    const isSideEffect =
+      (toolName === "task" && !["", "list", "get", "updates", "log", "status", "help"].includes(action))
+      || (toolName === "schedule" && action !== "list")
+      || (toolName === "memory" && ["add", "update", "close", "supersede", "expire", "delete"].includes(action))
+      || (toolName === "working_memory" && action !== "read")
+      || toolName === "edit_file"
+      || toolName === "upload"
+      || (toolName === "approval" && action !== "list");
+    if (!isSideEffect) return null;
+
+    // 先快照未记录的游标，再取未读（若本轮最终中止/失败可完整回滚）
+    const groupOff = (this.o.cfg.scheduler?.tickMs ?? 0) <= 0;
+    for (const pid of this.store.poolsWithUnread()) {
+      const p = this.store.getPool(pid);
+      if (!p || p.kind === "task" || p.kind === "schedule") continue;
+      if (groupOff && p.kind === "group") continue;
+      if (!this.turnCursorsBefore.has(pid)) this.turnCursorsBefore.set(pid, this.store.getCursor(pid));
+    }
+    const fresh = this.hub.takeUnread(undefined, { excludeTask: true })
+      .filter((m) => this.store.getPool(m.pool_id)?.kind !== "schedule");
+    if (!fresh.length) return null;
+    this.currentUnread.push(...fresh);
+    for (const m of fresh) {
+      this.steeredThisTurn.push({
+        poolId: m.pool_id,
+        seq: m.seq,
+        prevCursor: Math.min(this.turnCursorsBefore.get(m.pool_id) ?? m.seq - 1, m.seq - 1),
+        text: m.text,
+      });
+    }
+    this.log.info(`Agy 桥接拦截 ${toolName}（检测到 ${fresh.length} 条新消息），退回给模型重新判断`);
+    return {
+      block: true,
+      message: `暂停执行 ${toolName}：用户刚发来新消息，请先阅读新消息并确认是否需要调整方向后再继续：\n${fmtGrouped(this.store, fresh)}`,
     };
   }
 
@@ -406,8 +592,10 @@ export class App {
     this.scheduler.stop();
     if (this.approvalSweepTimer) { clearInterval(this.approvalSweepTimer as any); this.approvalSweepTimer = null; }
     if (this.runnerWatchTimer) { clearInterval(this.runnerWatchTimer as any); this.runnerWatchTimer = null; }
-    await this.queue.idle();
+    // 先关长连接再等队列：唤醒可能跑很久，超过 pm2 kill_timeout 会被 SIGKILL，
+    // 飞书侧留下没断干净的旧连接就会抢事件（表现是消息/表情时有时无、来得很晚）。
     await this.hub.stopAdapters();
+    await this.queue.idle();
     await this.engine.dispose();
     setTaskEventNotifier(this.store, null);
     this.store.close();
@@ -1100,6 +1288,7 @@ export class App {
       finish("error:task-relay", { error: (e as Error).message, tasks: tasks.length });
       return true;
     }
+    const engineRunEndAt = Date.now();
     this.store.addUsage(day, res.llmCalls, res.tokens, 1, this.usageExtra(res));
 
     const sendCalls = res.toolCalls.filter((c) => isChatCall(c, "send") && !c.isError);
@@ -1145,6 +1334,10 @@ export class App {
     this.currentUnread = [];
     this.silenceReason = null;
     this.sendsThisTurn = 0;
+    this.turnSendTimings = [];
+    this.turnCursorsBefore = new Map();
+    this.steeredThisTurn = [];
+    this.interruptedWake = false;
     try {
       await this.handleWakeInner(w);
     } catch (e) {
@@ -1155,6 +1348,9 @@ export class App {
     } finally {
       this.activeWake = null;
       this.currentUnread = [];
+      this.turnCursorsBefore = new Map();
+      this.steeredThisTurn = [];
+      this.interruptedWake = false;
       // 终态任务池读完就收起来：不参与唤醒和默认列表，历史仍可按需查
       try { archiveSettledTaskPools(this.store); } catch (e) { this.log.warn(`任务池归档失败：${(e as Error).message}`); }
     }
@@ -1214,6 +1410,7 @@ export class App {
 
     // 读池：所有有未读的池（不只是触发的池），一次唤醒合并处理
     const cursorsBefore = new Map(this.store.poolsWithUnread().map((p) => [p, this.store.getCursor(p)]));
+    this.turnCursorsBefore = cursorsBefore;
     const taken = this.hub.takeUnread();
     // 正在退避的池先别读：游标退回去，等重试定时器到点再处理，tick 现在来只会空跑
     const cooling = new Set([...this.llmRetries].filter(([, r]) => r.nextAt > t0).map(([p]) => p));
@@ -1282,6 +1479,8 @@ export class App {
     const sessionTokens = sessionLimit > 0 ? this.store.tokensSince(this.store.lastHandoffAt()) : 0;
     const forceHandoff = sessionLimit > 0 && sessionTokens >= sessionLimit;
     if (forceHandoff) entry.sessionTokens = sessionTokens;
+    const engineRunStartAt = Date.now();
+    const prepareMs = Math.max(0, this.clock.now() - t0);
     let res: RunResult;
     try {
       res = await this.engine.run(fullPrompt, {
@@ -1297,9 +1496,27 @@ export class App {
       await this.notifySys("error", this.errorText(msg), involved);
       return finish("error", { error: msg, llmCalls: 0, tokens: 0 });
     }
+    const engineRunEndAt = Date.now();
     this.store.addUsage(day, res.llmCalls, res.tokens, 1, this.usageExtra(res));
     // 接续说明已经送进模型了才算用掉；engine 起不来（上面 catch）时留着给下一次
     for (const pid of involved) this.abortNotes.delete(pid);
+
+    // 若本轮通过 steer-in 塞入的消息刚好在会话结束前未被消费，立刻回退游标并补排一次唤醒
+    if (res.unconsumedSteers?.length && this.steeredThisTurn.length) {
+      const unconsumedSet = new Set(res.unconsumedSteers);
+      const restorePools = new Set<string>();
+      for (const s of this.steeredThisTurn) {
+        if (!unconsumedSet.has(s.text)) continue;
+        const cur = this.store.getCursor(s.poolId);
+        if (cur >= s.seq) this.store.setCursor(s.poolId, Math.min(cur, s.prevCursor));
+        restorePools.add(s.poolId);
+      }
+      if (restorePools.size) {
+        this.queue.enqueue(makeWake("message", [...restorePools], "steer-in 尾部未消费补唤醒", [], this.clock.now()));
+      }
+    }
+    const allUnread = this.currentUnread;
+    const allInvolved = new Set<string>([...involved, ...allUnread.map((m) => m.pool_id)]);
 
     // 被压住 / 适配器失败 / 风格闸拦截都返回 ok:false：不能算「已发送」，
     // 否则中止或报错时会把消息当已读，用户等半天、池子里也不再唤醒。
@@ -1315,25 +1532,25 @@ export class App {
       const cls = classifyLlmError(res.error);
       entry.errorClass = cls;
       if (cls === "retryable") {
-        const { retry, giveUp } = this.planErrorRetry(unread, res.error, cursorsBefore);
+        const { retry, giveUp } = this.planErrorRetry(allUnread, res.error, this.turnCursorsBefore);
         rolledBack = retry.length > 0;
         if (retry.length) entry.errorRetry = retry;
         if (giveUp.length) entry.errorGiveUp = giveUp;
         // 第一次出错就先告诉用户「这句我记着」；后面的退避重试不再重复打扰（dedupe 兜底）
-        await this.notifySys("error", this.errorText(res.error), involved);
-        if (!retry.length && !giveUp.length) for (const [p, seq] of cursorsBefore) this.store.setCursor(p, seq);
+        await this.notifySys("error", this.errorText(res.error), allInvolved);
+        if (!retry.length && !giveUp.length) for (const [p, seq] of this.turnCursorsBefore) this.store.setCursor(p, seq);
       } else {
         // fatal / unknown 都不重试：先回滚，冷却期内唤醒直接跳过；等凭据/额度修好再处理这条消息
-        for (const [p, seq] of cursorsBefore) this.store.setCursor(p, seq);
+        for (const [p, seq] of this.turnCursorsBefore) this.store.setCursor(p, seq);
         rolledBack = true;
         this.llmBlockedUntil = t0 + LLM_BLOCK_MS;
         this.llmBlockedReason = res.error.slice(0, 200);
-        for (const pid of involved) this.llmRetries.delete(pid);
-        await this.notifySys("error", this.errorText(res.error), involved);
+        for (const pid of allInvolved) this.llmRetries.delete(pid);
+        await this.notifySys("error", this.errorText(res.error), allInvolved);
       }
     } else if (res.aborted && !sent.length) {
       const reason = res.abortReason ?? "aborted";
-      const { retry, giveUp } = this.planAbortRetry(unread, reason, cursorsBefore);
+      const { retry, giveUp } = this.planAbortRetry(allUnread, reason, this.turnCursorsBefore);
       rolledBack = retry.length > 0;
       if (retry.length) {
         entry.abortRetry = retry;
@@ -1350,26 +1567,45 @@ export class App {
       }
       if (giveUp.length) {
         entry.abortGiveUp = giveUp;
-        await this.notifyAbort(giveUp, reason);
+        if (reason !== "user-interrupt") await this.notifyAbort(giveUp, reason);
       }
     } else {
       // 这一轮至少干净结束了（发没发另说）：清掉重试账本，别让旧批次一直压着新消息
-      for (const pid of involved) {
+      for (const pid of allInvolved) {
         this.abortRetries.delete(pid);
         this.llmRetries.delete(pid);
       }
     }
     // 后台只做记忆梳理；技能和业务关系不在这里触发
     if (!rolledBack) {
-      this.noteInboundMessages(unread);
-      void this.maybeMemoryReview(unread).catch((e) => this.log.warn(`记忆梳理异常：${(e as Error).message}`));
+      this.noteInboundMessages(allUnread);
+      void this.maybeMemoryReview(allUnread).catch((e) => this.log.warn(`记忆梳理异常：${(e as Error).message}`));
     }
+    const firstSend = this.turnSendTimings[0];
+    const lastSend = this.turnSendTimings[this.turnSendTimings.length - 1];
+    const sendMs = this.turnSendTimings.reduce((acc, s) => acc + Math.max(0, s.finishedAt - s.startedAt), 0);
+    const debounceMs = w.firstInboundAt !== undefined ? Math.max(0, w.enqueuedAt - w.firstInboundAt) : undefined;
+    const queueWaitMs = w.enqueuedAt ? Math.max(0, t0 - w.enqueuedAt) : undefined;
+    const e2eMs = firstSend && w.firstInboundAt !== undefined ? Math.max(0, firstSend.finishedAt - w.firstInboundAt) : undefined;
+    const timings: Record<string, number> = {
+      ...(debounceMs !== undefined ? { debounceMs } : {}),
+      ...(queueWaitMs !== undefined ? { queueWaitMs } : {}),
+      prepareMs,
+      ...(res.timings?.firstEventMs !== undefined ? { firstEventMs: res.timings.firstEventMs } : {}),
+      ...(res.timings?.firstToolMs !== undefined ? { firstToolMs: res.timings.firstToolMs } : {}),
+      ...(firstSend ? { firstSendMs: Math.max(0, firstSend.startedAt - engineRunStartAt), sendMs } : {}),
+      ...(lastSend ? { tailAfterSendMs: Math.max(0, engineRunEndAt - lastSend.finishedAt) } : {}),
+      ...(e2eMs !== undefined ? { e2eMs } : {}),
+      totalMs: Math.max(0, this.clock.now() - t0),
+    };
     finish(res.error ? "error" : res.aborted ? `aborted:${res.abortReason}` : "ok", {
       tools: res.toolCalls.map((c) => ({ name: c.name, args: c.args, result: c.result, isError: c.isError, ok: c.ok })),
       sent, assistantText: res.assistantText, llmCalls: res.llmCalls, tokens: res.tokens,
       // 折算前的原始 token 和 pi 报的美元成本：用来判断缓存到底命中没有
       rawTokens: res.rawTokens, cost: res.cost ? Number(res.cost.toFixed(6)) : undefined,
       contextTokens: res.contextTokens, handoffId: res.handoffId, error: res.error,
+      ...(this.steeredThisTurn.length ? { steeredSeqs: this.steeredThisTurn.map((s) => s.seq) } : {}),
+      timings,
     });
   }
 }

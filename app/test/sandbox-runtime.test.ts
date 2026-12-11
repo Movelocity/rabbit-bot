@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../src/config.ts";
-import { runtimeOverlays, sharedDir, filesDir, runtimeIsSandbox, handoffDir, outputsDir, projectsDir } from "../src/core/runtime.ts";
+import { runtimeOverlays, sharedDir, filesDir, runtimeIsSandbox, handoffDir, outputsDir, projectsDir, issuesDir, ensureSharedWorkspace } from "../src/core/runtime.ts";
 import { renderTaskDoc } from "../src/core/dispatch.ts";
 
 function cfgFor(dir: string, extra: Record<string, unknown> = {}) {
@@ -73,7 +73,10 @@ test("shared/files 固定落在运行时目录下", () => {
   assert.equal(handoffDir(cfg), path.join(dir, "shared", "handoffs"));
   assert.equal(outputsDir(cfg), path.join(dir, "shared", "outputs"));
   assert.equal(projectsDir(cfg), path.join(dir, "shared", "projects"));
+  assert.equal(issuesDir(cfg), path.join(dir, "shared", "issues"));
   assert.equal(filesDir(cfg), path.join(dir, "files"));
+  ensureSharedWorkspace(cfg);
+  assert.equal(fs.existsSync(issuesDir(cfg)), true);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

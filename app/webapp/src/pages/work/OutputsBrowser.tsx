@@ -15,6 +15,7 @@ import {
 } from "./FilePreview.tsx";
 import { STATUS_LABEL } from "./shared.ts";
 
+type BrowserMode = "outputs" | "issues";
 type TypeFilter = "all" | "md" | "csv" | "html";
 
 const TYPE_OPTIONS: { value: TypeFilter; label: string }[] = [
@@ -24,8 +25,37 @@ const TYPE_OPTIONS: { value: TypeFilter; label: string }[] = [
   { value: "html", label: "html" },
 ];
 
-/** 顶层目录每页数量（task-<id> 文件夹） */
-const PAGE_SIZE = 12;
+const MODE_CONFIG: Record<
+  BrowserMode,
+  {
+    apiBase: string;
+    sidebarTitle: string;
+    searchLabel: string;
+    searchPlaceholder: string;
+    emptyText: string;
+    showTypeFilter: boolean;
+    pageSize: number;
+  }
+> = {
+  outputs: {
+    apiBase: "/v1/outputs",
+    sidebarTitle: "产出目录",
+    searchLabel: "搜索产出文件",
+    searchPlaceholder: "搜文件名 / 任务名…",
+    emptyText: "这里还没有产出。",
+    showTypeFilter: true,
+    pageSize: 12,
+  },
+  issues: {
+    apiBase: "/v1/issues",
+    sidebarTitle: "问题记录",
+    searchLabel: "搜索问题记录",
+    searchPlaceholder: "搜标题 / 文件名…",
+    emptyText: "还没有外部记录。",
+    showTypeFilter: false,
+    pageSize: 25,
+  },
+};
 
 function filterTree(
   nodes: OutputNode[],
@@ -37,7 +67,10 @@ function filterTree(
   const out: OutputNode[] = [];
   for (const node of nodes) {
     if (node.kind === "file") {
-      const nameMatch = !query || node.path.toLowerCase().includes(query);
+      const nameMatch =
+        !query ||
+        node.path.toLowerCase().includes(query) ||
+        (node.title?.toLowerCase().includes(query) ?? false);
       const typeMatch = type === "all" || extOf(node.name) === type;
       if (nameMatch && typeMatch) out.push(node);
       continue;
@@ -67,24 +100,30 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-export function OutputsBrowser({
+function SharedFileBrowser({
+  mode,
   tree,
   treeLoading,
   tasks,
   path,
+  rootDir,
   onSelectPath,
   onOpenTask,
   reloadSignal,
 }: {
+  mode: BrowserMode;
   tree: OutputNode[];
   treeLoading: boolean;
-  tasks: Map<number, TaskView>;
+  tasks?: Map<number, TaskView>;
   /** 当前预览文件（来自 URL，可深链） */
   path: string | null;
+  /** 根目录的宿主绝对路径，用于复制完整路径 */
+  rootDir: string;
   onSelectPath: (path: string) => void;
-  onOpenTask: (id: number) => void;
+  onOpenTask?: (id: number) => void;
   reloadSignal: number;
 }) {
+  const cfg = MODE_CONFIG[mode];
   const request = useApi();
   const requestBlob = useApiBlob();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -118,13 +157,13 @@ export function OutputsBrowser({
       setFile(null);
       replaceImageUrl("");
       try {
-        const data = await request<OutputFile>(`/v1/outputs/file?path=${encodeURIComponent(target)}`);
+        const data = await request<OutputFile>(`${cfg.apiBase}/file?path=${encodeURIComponent(target)}`);
         if (seq !== fileRequest.current) return;
         setFile(data);
         setStatus({ text: "" });
         if (IMAGE_EXTS.has(data.ext)) {
           try {
-            const blob = await requestBlob(`/v1/outputs/raw?path=${encodeURIComponent(target)}`);
+            const blob = await requestBlob(`${cfg.apiBase}/raw?path=${encodeURIComponent(target)}`);
             if (seq !== fileRequest.current) return;
             replaceImageUrl(URL.createObjectURL(blob));
           } catch (e) {
@@ -139,7 +178,7 @@ export function OutputsBrowser({
         if (seq === fileRequest.current) setFileLoading(false);
       }
     },
-    [replaceImageUrl, request, requestBlob],
+    [cfg.apiBase, replaceImageUrl, request, requestBlob],
   );
 
   // 选中文件完全由 URL 驱动：展开父目录 + 加载内容
@@ -166,32 +205,34 @@ export function OutputsBrowser({
 
   const dirLabel = useCallback(
     (node: OutputNode) => {
+      if (mode !== "outputs" || !tasks) return node.name;
       const id = taskIdOfOutput(node.path);
       const t = id !== null && !node.path.includes("/") ? tasks.get(id) : undefined;
       return t ? `${node.name} ${t.name} ${t.goal}` : node.name;
     },
-    [tasks],
+    [mode, tasks],
   );
 
   const query = filter.trim().toLowerCase();
-  const visible = useMemo(() => filterTree(tree, query, typeFilter, dirLabel), [tree, query, typeFilter, dirLabel]);
+  const activeType = cfg.showTypeFilter ? typeFilter : "all";
+  const visible = useMemo(() => filterTree(tree, query, activeType, dirLabel), [tree, query, activeType, dirLabel]);
   const files = useMemo(() => countFiles(tree), [tree]);
-  const filtering = !!query || typeFilter !== "all";
+  const filtering = !!query || activeType !== "all";
 
   useEffect(() => {
     setPage(0);
-  }, [query, typeFilter]);
+  }, [query, activeType]);
 
-  const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const pageCount = Math.max(1, Math.ceil(visible.length / cfg.pageSize));
   const safePage = Math.min(page, pageCount - 1);
 
-  // 当前文件所在目录在哪一页，翻到那一页
+  // 当前文件所在目录/条目在哪一页，翻到那一页
   useEffect(() => {
     if (!path) return;
     const top = topSegment(path);
     const idx = visible.findIndex((n) => n.path === top || topSegment(n.path) === top);
-    if (idx >= 0) setPage(Math.floor(idx / PAGE_SIZE));
-  }, [path, visible]);
+    if (idx >= 0) setPage(Math.floor(idx / cfg.pageSize));
+  }, [cfg.pageSize, path, visible]);
 
   // 没有任何选中时，默认打开第一个文件
   useEffect(() => {
@@ -200,7 +241,7 @@ export function OutputsBrowser({
     if (first) onSelectPath(first.path);
   }, [tree, path, onSelectPath]);
 
-  const pageNodes = visible.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+  const pageNodes = visible.slice(safePage * cfg.pageSize, (safePage + 1) * cfg.pageSize);
 
   const toggleDir = (target: string) => {
     setExpanded((prev) => {
@@ -213,11 +254,12 @@ export function OutputsBrowser({
 
   const copyPath = async () => {
     if (!path) return;
+    const fullPath = rootDir ? `${rootDir.replace(/\/+$/, "")}/${path}` : path;
     try {
-      await navigator.clipboard?.writeText(path);
-      setStatus({ text: `已复制路径：${path}` });
+      await navigator.clipboard?.writeText(fullPath);
+      setStatus({ text: `已复制路径：${fullPath}` });
     } catch {
-      setStatus({ text: `复制失败，路径：${path}`, error: true });
+      setStatus({ text: `复制失败，路径：${fullPath}`, error: true });
     }
   };
 
@@ -226,8 +268,35 @@ export function OutputsBrowser({
       const isDir = node.kind === "dir";
       const open = isDir && (filtering ? true : expanded.has(node.path));
       const ext = isDir ? "" : extOf(node.name);
-      const taskId = isDir && depth === 0 ? taskIdOfOutput(node.path) : null;
-      const task = taskId !== null ? tasks.get(taskId) : undefined;
+      const taskId = mode === "outputs" && isDir && depth === 0 ? taskIdOfOutput(node.path) : null;
+      const task = taskId !== null ? tasks?.get(taskId) : undefined;
+      const selected = node.path === path;
+
+      if (mode === "issues" && !isDir) {
+        return (
+          <li key={node.path} className="min-w-0">
+            <button
+              type="button"
+              title={node.title ? `${node.title}\n${node.path}` : node.path}
+              className={cx(
+                "flex w-full min-w-0 flex-col gap-0.5 rounded-[7px] py-2 pr-2.5 text-left transition",
+                selected ? "bg-accent-soft text-accent-ink" : "text-text hover:bg-surface2",
+              )}
+              style={{ paddingLeft: 10 + depth * 13 }}
+              onClick={() => onSelectPath(node.path)}
+            >
+              <span className={cx("line-clamp-2 text-[12px] leading-snug", selected ? "font-semibold" : "font-medium")}>
+                {node.title || node.name}
+              </span>
+              <span className="flex w-full min-w-0 items-center gap-2 text-[10.5px] text-faint">
+                <span className="min-w-0 flex-1 truncate font-mono">{node.name}</span>
+                <span className="flex-none tabular-nums">{formatBytes(node.bytes)}</span>
+              </span>
+            </button>
+          </li>
+        );
+      }
+
       return (
         <li key={node.path} className="min-w-0">
           <button
@@ -235,7 +304,7 @@ export function OutputsBrowser({
             title={task ? `${node.path} · ${task.name || task.goal}` : node.path}
             className={cx(
               "flex w-full min-w-0 items-center gap-1.5 rounded-[7px] py-1.5 pr-2 text-left text-[12px] transition",
-              node.path === path ? "bg-accent-soft font-semibold text-accent-ink" : "text-text hover:bg-surface2",
+              selected ? "bg-accent-soft font-semibold text-accent-ink" : "text-text hover:bg-surface2",
             )}
             style={{ paddingLeft: 6 + depth * 13 }}
             onClick={() => (isDir ? toggleDir(node.path) : onSelectPath(node.path))}
@@ -271,8 +340,8 @@ export function OutputsBrowser({
     });
 
   const segments = path ? path.split("/") : [];
-  const selectedTaskId = path ? taskIdOfOutput(path) : null;
-  const selectedTask = selectedTaskId !== null ? tasks.get(selectedTaskId) : undefined;
+  const selectedTaskId = mode === "outputs" && path ? taskIdOfOutput(path) : null;
+  const selectedTask = selectedTaskId !== null ? tasks?.get(selectedTaskId) : undefined;
   const isHtml = Boolean(path && (extOf(path) === "html" || extOf(path) === "htm"));
 
   return (
@@ -280,27 +349,31 @@ export function OutputsBrowser({
       <aside className="flex w-[320px] flex-none flex-col border-r border-border bg-surface max-[820px]:h-[45%] max-[820px]:w-full max-[820px]:border-b max-[820px]:border-r-0">
         <div className="flex-none px-2.5 pb-1.5 pt-3">
           <div className="mb-2 flex items-baseline justify-between gap-2 px-1">
-            <span className="text-[13px] font-bold">产出目录</span>
+            <span className="text-[13px] font-bold">{cfg.sidebarTitle}</span>
             <span className="text-[11px] text-muted">{files} 个文件</span>
           </div>
           <Input
-            aria-label="搜索产出文件"
+            aria-label={cfg.searchLabel}
             type="search"
-            placeholder="搜文件名 / 任务名…"
+            placeholder={cfg.searchPlaceholder}
             className="py-1.5 text-[12px]"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
         </div>
-        <div className="px-2.5 pb-2">
-          <Segmented value={typeFilter} options={TYPE_OPTIONS} onChange={setTypeFilter} label="文件类型" />
-        </div>
+        {cfg.showTypeFilter ? (
+          <div className="px-2.5 pb-2">
+            <Segmented value={typeFilter} options={TYPE_OPTIONS} onChange={setTypeFilter} label="文件类型" />
+          </div>
+        ) : (
+          <div className="h-1 flex-none" />
+        )}
 
         <div className="rb-thin-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-1.5 pb-3">
           {treeLoading && !tree.length ? (
             <p className="px-2 text-[12px] text-muted">加载中…</p>
           ) : !visible.length ? (
-            <Empty>{filtering ? "没有匹配的文件。" : "这里还没有产出。"}</Empty>
+            <Empty>{filtering ? "没有匹配的文件。" : cfg.emptyText}</Empty>
           ) : (
             <ul className="m-0 grid list-none gap-0.5 p-0">{renderNodes(pageNodes, 0)}</ul>
           )}
@@ -389,7 +462,7 @@ export function OutputsBrowser({
                     </Button>
                   </div>
                 </header>
-                {selectedTaskId !== null ? (
+                {selectedTaskId !== null && onOpenTask ? (
                   <button
                     type="button"
                     className="mb-3.5 flex w-full items-center gap-2 rounded-[10px] border border-border bg-surface px-3 py-2 text-left text-[12px] transition hover:border-accent/45 hover:bg-accent-soft/30"
@@ -425,5 +498,67 @@ export function OutputsBrowser({
         )}
       </section>
     </div>
+  );
+}
+
+export function OutputsBrowser({
+  tree,
+  treeLoading,
+  tasks,
+  path,
+  outputsRoot,
+  onSelectPath,
+  onOpenTask,
+  reloadSignal,
+}: {
+  tree: OutputNode[];
+  treeLoading: boolean;
+  tasks: Map<number, TaskView>;
+  path: string | null;
+  outputsRoot: string;
+  onSelectPath: (path: string) => void;
+  onOpenTask: (id: number) => void;
+  reloadSignal: number;
+}) {
+  return (
+    <SharedFileBrowser
+      mode="outputs"
+      tree={tree}
+      treeLoading={treeLoading}
+      tasks={tasks}
+      path={path}
+      rootDir={outputsRoot}
+      onSelectPath={onSelectPath}
+      onOpenTask={onOpenTask}
+      reloadSignal={reloadSignal}
+    />
+  );
+}
+
+export function IssuesBrowser({
+  tree,
+  treeLoading,
+  path,
+  issuesRoot,
+  onSelectPath,
+  reloadSignal,
+}: {
+  tree: OutputNode[];
+  treeLoading: boolean;
+  path: string | null;
+  issuesRoot: string;
+  onSelectPath: (path: string) => void;
+  reloadSignal: number;
+}) {
+  return (
+    <SharedFileBrowser
+      mode="issues"
+      tree={tree}
+      treeLoading={treeLoading}
+      path={path}
+      rootDir={issuesRoot}
+      onSelectPath={onSelectPath}
+      reloadSignal={reloadSignal}
+    />
   );
 }

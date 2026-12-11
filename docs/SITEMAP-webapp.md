@@ -11,7 +11,7 @@
    - 恰好 2 个并列视图 → 页面顶部 `Segmented`。
    - 不用步骤条、编号、箭头表示并列视图。
 3. **最多两层导航**：顶部 tab → 二级视图。再往下只允许**筛选**（状态、搜索、分页）和**详情**（选中条目），不再嵌套第三层视图切换。详情内部的分段（如任务的 详情/事件/产出、模型日志的 对话/工具/JSON）属于详情内容，不算导航层。
-4. **同一个动作只放一个主入口**。其他地方出现时要么能就地完成（如概览直接批准、顶栏胶囊快切模型），要么深链到具体条目，不能只跳到某个 tab 让用户再找。
+4. **同一个动作只放一个主入口**。其他地方出现时要么能就地完成（如概览直接批准），要么深链到具体条目，不能只跳到某个 tab 让用户再找。
 5. **说明文字克制**：页面标题下不堆砌功能解说，只保留必要状态与真实数据。
 6. **URL 只由 router 写**。页面不得直接调用 `history.pushState/replaceState` 或监听 `popstate`。用户主动跳转用 push；挂载时规范化 URL 用 replace；筛选条件不进 URL。
 
@@ -21,11 +21,11 @@
 |---|---|---|---|---|
 | 概览 | `overview` | — | — | 今日任务与待决流（可就地展开审批）、日程胶囊、右侧待决/此刻/用量卡 |
 | 会话 | `chat` | — | — | 多 IM 聊天池与网页直聊 |
-| 工作台 | `work` | `tasks` 全部任务 · `outputs` 产出文件 · `project` 单个项目（侧栏项目区平铺，按更新时间排序） | SideNav | `task=<id>` 任务详情；`slug=` 项目；`path=` 产出文件 |
+| 工作台 | `work` | `tasks` 全部任务 · `outputs` 产出文件 · `issues` 问题记录（`shared/issues/`） · `project` 单个项目（侧栏项目区平铺，按更新时间排序） | SideNav | `task=<id>` 任务详情；`slug=` 项目；`path=` 产出/记录文件 |
 | 观测 | `obs` | `usage` 用量看板（默认） · `logs` 模型日志 | Segmented | — |
 | 设置 | `settings` | 大脑与记忆：`models` 引擎与模型路由（默认） · `memories` 长期记忆 · `graph` 业务图谱 · `skills` 技能 · `work-memory` 工作记忆；接入与安全：`bots` 机器人管理 · `schedules` 调度与日程 · `settings` 调度开关 · `approvals` 审批兜底 · `reads` 读取白名单 · `executors` 本地编程工具 · `persona` 提示词 · `users` 用户别名 · `task-stats` 任务统计 | SideNav（分组） | `bot=<platform>` 机器人详情；`id=<approvalId>` 选中审批 |
 
-> 顶栏右侧常驻「引擎与模型快切胶囊」，可在任意页面一键切换 UFA 适配引擎与主模型。
+> 引擎与模型切换统一放在「设置 → 引擎与模型路由」；概览右侧提供「切换模型」深链。顶栏不常驻快切入口。
 
 ## URL 示例
 
@@ -35,6 +35,7 @@
 /?tab=work&view=tasks&task=12
 /?tab=work&view=project&slug=foo&task=12
 /?tab=work&view=outputs&path=tasks/12/report.md
+/?tab=work&view=issues&path=2026-12-10-example.md
 /?tab=obs&view=usage
 /?tab=obs&view=logs
 /?tab=settings&view=models

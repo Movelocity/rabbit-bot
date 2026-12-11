@@ -472,6 +472,10 @@ test("任务产出：列目录、读 markdown、越界拒绝", async () => {
 
   const tree = await call("/v1/outputs/tree");
   assert.equal(tree.status, 200, JSON.stringify(tree.body));
+
+  const rootInfo = await call("/v1/outputs/root");
+  assert.equal(rootInfo.status, 200, JSON.stringify(rootInfo.body));
+  assert.equal(rootInfo.body.data.path, fs.realpathSync(path.join(dir, "runtime", "shared", "outputs")));
   const task7 = tree.body.data.find((e: any) => e.path === "task-7");
   assert.equal(task7.kind, "dir");
   assert.deepEqual(task7.children.map((e: any) => e.name), ["报告"]);
@@ -501,6 +505,39 @@ test("任务产出：列目录、读 markdown、越界拒绝", async () => {
   assert.equal(escape.status, 400);
   const rawEscape = await call(`/v1/outputs/raw?path=${encodeURIComponent("../../etc/passwd")}`);
   assert.equal(rawEscape.status, 400);
+});
+
+test("问题记录：列 shared/issues、提取一级标题、读正文与越界拒绝", async () => {
+  const issuesDir = path.join(dir, "runtime", "shared", "issues");
+  fs.mkdirSync(path.join(issuesDir, "nested"), { recursive: true });
+  fs.writeFileSync(
+    path.join(issuesDir, "2026-12-10-sample.md"),
+    "---\ntags: [demo]\n---\n\n# 外部 Agent 分析标题\n\n正文内容\n",
+  );
+  fs.writeFileSync(path.join(issuesDir, "nested", "sub.md"), "# 子目录记录\n\n详细\n");
+
+  const now = Date.now() / 1000;
+  fs.utimesSync(path.join(issuesDir, "2026-12-10-sample.md"), new Date(now), new Date(now));
+  fs.utimesSync(path.join(issuesDir, "nested"), new Date(now - 10), new Date(now - 10));
+
+  const rootInfo = await call("/v1/issues/root");
+  assert.equal(rootInfo.status, 200);
+  assert.equal(rootInfo.body.data.path, fs.realpathSync(issuesDir));
+
+  const tree = await call("/v1/issues/tree");
+  assert.equal(tree.status, 200);
+  const sample = tree.body.data.find((e: any) => e.path === "2026-12-10-sample.md");
+  assert.equal(sample?.title, "外部 Agent 分析标题");
+  const nested = tree.body.data.find((e: any) => e.path === "nested");
+  assert.equal(nested?.kind, "dir");
+  assert.equal(nested?.children?.[0]?.title, "子目录记录");
+
+  const md = await call(`/v1/issues/file?path=${encodeURIComponent("2026-12-10-sample.md")}`);
+  assert.equal(md.status, 200);
+  assert.match(md.body.data.content, /# 外部 Agent 分析标题/);
+
+  const escape = await call(`/v1/issues/file?path=${encodeURIComponent("../outputs")}`);
+  assert.equal(escape.status, 400);
 });
 
 test("模型：列清单、保存备用模型、切换当前模型", async () => {

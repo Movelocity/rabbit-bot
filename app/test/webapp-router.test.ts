@@ -48,7 +48,7 @@ test("旧链接兼容映射", () => {
   assert.deepEqual(parseRoute("?tab=business"), { tab: "settings", view: "graph" });
 });
 
-test("work 的 outputs / project 约束", () => {
+test("work 的 outputs / issues / project 约束", () => {
   assert.deepEqual(parseRoute("?tab=work&view=outputs&task=5"), {
     tab: "work",
     view: "outputs",
@@ -57,6 +57,20 @@ test("work 的 outputs / project 约束", () => {
     tab: "work",
     view: "outputs",
     path: "tasks/12/report.md",
+  });
+  assert.deepEqual(parseRoute("?tab=work&view=issues&task=5"), {
+    tab: "work",
+    view: "issues",
+  });
+  assert.deepEqual(parseRoute("?tab=work&view=issues&path=2026-12-10-demo.md"), {
+    tab: "work",
+    view: "issues",
+    path: "2026-12-10-demo.md",
+  });
+  assert.deepEqual(parseRoute("?tab=issues&path=a.md"), {
+    tab: "work",
+    view: "issues",
+    path: "a.md",
   });
   assert.deepEqual(parseRoute("?tab=work&view=project"), {
     tab: "work",
@@ -75,6 +89,7 @@ test("formatRoute 与 sameRoute 往返一致", () => {
     { tab: "overview" },
     { tab: "chat" },
     { tab: "work", view: "tasks", task: 12 },
+    { tab: "work", view: "issues", path: "2026-12-10-demo.md" },
     { tab: "obs", view: "logs" },
     { tab: "settings", view: "models" },
     { tab: "settings", view: "bots", bot: "feishu" },

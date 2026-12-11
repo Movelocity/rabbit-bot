@@ -28,7 +28,7 @@ export const SETTINGS_VIEWS = [
 ] as const;
 export type SettingsView = (typeof SETTINGS_VIEWS)[number];
 
-export type WorkView = "tasks" | "outputs" | "project";
+export type WorkView = "tasks" | "outputs" | "issues" | "project";
 
 export type Route =
   | { tab: "overview" }
@@ -79,8 +79,8 @@ function parseWork(
   let task: number | undefined;
 
   if (scope !== null) {
-    if (scope === "outputs") {
-      workView = "outputs";
+    if (scope === "outputs" || scope === "issues") {
+      workView = scope;
       outputPath = path ?? undefined;
     } else if (scope.startsWith("project:")) {
       const scopedSlug = projectSlugFromScope(scope);
@@ -99,8 +99,8 @@ function parseWork(
         }
       }
     }
-  } else if (view === "outputs") {
-    workView = "outputs";
+  } else if (view === "outputs" || view === "issues") {
+    workView = view;
     outputPath = path ?? undefined;
   } else if (view === "project") {
     const scopedSlug = params.get("slug");
@@ -110,11 +110,11 @@ function parseWork(
     }
   }
 
-  if (workView !== "outputs") {
+  if (workView !== "outputs" && workView !== "issues") {
     task = task ?? positiveInt(params.get("task"));
   }
 
-  if (workView === "outputs") {
+  if (workView === "outputs" || workView === "issues") {
     return outputPath
       ? { tab: "work", view: workView, path: outputPath }
       : { tab: "work", view: workView };
@@ -153,10 +153,10 @@ export function parseRoute(search: string): Route {
     return { tab: "work", view: "tasks" };
   }
 
-  if (tab === "outputs") {
+  if (tab === "outputs" || tab === "issues") {
     return path
-      ? { tab: "work", view: "outputs", path }
-      : { tab: "work", view: "outputs" };
+      ? { tab: "work", view: tab, path }
+      : { tab: "work", view: tab };
   }
 
   if (tab === "work") {
@@ -215,9 +215,10 @@ export function formatRoute(route: Route): string {
     case "work": {
       params.set("view", route.view);
       if (route.view === "project" && route.slug) params.set("slug", route.slug);
-      if (route.view === "outputs" && route.path) params.set("path", route.path);
+      if ((route.view === "outputs" || route.view === "issues") && route.path) params.set("path", route.path);
       if (
         route.view !== "outputs" &&
+        route.view !== "issues" &&
         route.task !== undefined &&
         Number.isInteger(route.task) &&
         route.task > 0

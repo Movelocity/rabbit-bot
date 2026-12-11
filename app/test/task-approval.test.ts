@@ -215,3 +215,40 @@ test("cancel 清掉待审，之后贴表情不再裁决", async () => {
   assert.equal(gate.tryHandle(react("OK", `om_prompt_${task.id}`)), false);
   assert.deepEqual(calls, []);
 });
+
+test("重启重发后，贴上一进程发出的旧提示也算数", async () => {
+  const store = new Store(":memory:");
+  const task = createTask(store, {
+    userId: "u1", poolId: "p1", name: "#重启后审批", goal: "验证旧提示仍可批",
+    work_dir: "/tmp", status: "pending_approval",
+  });
+  const saved = new Map<number, string[]>();
+  const promptStore = {
+    load: (id: number) => [...(saved.get(id) ?? [])],
+    save: (id: number, ids: string[]) => { saved.set(id, [...ids]); },
+    clear: (id: number) => { saved.set(id, []); },
+  };
+  const decisions: string[] = [];
+  const hooks = {
+    onApprove: async (_t: any, by: string) => { decisions.push(`approve:${by}`); return { ok: true }; },
+    onReject: async (_t: any, by: string) => { decisions.push(`reject:${by}`); return { ok: true }; },
+    onTimeout: async () => ({ ok: true }),
+  };
+
+  // 第一个「进程」发出旧提示后直接不在了（不 cancel，模拟重启/被 kill）
+  const first = new TaskApprovalGate(cfg({ timeoutMs: 60_000 }), fakeLog().log,
+    async () => ({ ok: true, msgId: "om_old" }), hooks, promptStore);
+  assert.equal(await first.notify(task), true);
+
+  // 新进程重发一条新提示；旧提示 id 从持久化里带回来
+  const second = new TaskApprovalGate(cfg({ timeoutMs: 60_000 }), fakeLog().log,
+    async () => ({ ok: true, msgId: "om_new" }), hooks, promptStore);
+  assert.equal(await second.notify(task), true);
+  assert.deepEqual(saved.get(task.id), ["om_old", "om_new"]);
+
+  assert.equal(second.tryHandle(react("OK", "om_old")), true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(decisions, [`approve:${OWNER}`]);
+  assert.deepEqual(second.waiting, []);
+  assert.deepEqual(saved.get(task.id), [], "裁决后清掉提示 id，避免长期堆积");
+});

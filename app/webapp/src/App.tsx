@@ -17,7 +17,6 @@ import { cx } from "./lib/cx.ts";
 import { SchedulerTickStatus } from "./components/SchedulerTickStatus.tsx";
 import { FeishuStatus } from "./components/FeishuStatus.tsx";
 import { ApiStatus } from "./components/ApiStatus.tsx";
-import { ModelSwitcherCapsule } from "./components/ModelSwitcherCapsule.tsx";
 import { LoginPage } from "./pages/LoginPage.tsx";
 import { OverviewPage } from "./pages/OverviewPage.tsx";
 import { ChatPage } from "./pages/ChatPage.tsx";
@@ -202,9 +201,6 @@ function AppShell() {
           </nav>
 
           <div className="ml-auto flex min-w-0 flex-none items-center gap-1.5">
-            <ModelSwitcherCapsule
-              onOpenFull={() => navigate({ tab: "settings", view: "models" })}
-            />
             <div className="max-[1380px]:hidden">
               <SchedulerTickStatus />
             </div>

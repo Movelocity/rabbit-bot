@@ -6,10 +6,15 @@ import type {
   ContextLimitSettings,
   LimitStatus,
   MemoryReviewSettings,
+  ProjectHygieneResponse,
+  ProjectHygieneScanResult,
+  ProjectHygieneSettings,
   SchedulerSettings,
   SchedulerStatus,
   SendReviewSettings,
   SendReviewSettingsResponse,
+  SteerSettings,
+  SteerSettingsResponse,
   UfaMode,
   UfaModeResponse,
   WatchdogSettings,
@@ -35,6 +40,15 @@ const DEFAULT_SEND_REVIEW: SendReviewSettings = {
   defaultReview: false,
   primaryPoolId: null,
   overrides: {},
+};
+
+const DEFAULT_STEER: SteerSettingsResponse = {
+  onRunningMessage: "steer",
+  stopCommand: true,
+  confirmWaitMs: 1000,
+  pacingEnabled: true,
+  adapter: "antigravity",
+  supports_steer: false,
 };
 
 function InlineNote({ note }: { note: Note }) {
@@ -153,8 +167,18 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
   const [contextLimitStatus, setContextLimitStatus] = useState<Note>({ text: "" });
   const [contextLimitSaving, setContextLimitSaving] = useState(false);
 
+  const [steer, setSteer] = useState<SteerSettingsResponse>(DEFAULT_STEER);
+  const [steerStatus, setSteerStatus] = useState<Note>({ text: "" });
+  const [steerSaving, setSteerSaving] = useState(false);
+
+  const [hygiene, setHygiene] = useState<ProjectHygieneResponse | null>(null);
+  const [hygieneDraft, setHygieneDraft] = useState<ProjectHygieneSettings | null>(null);
+  const [hygieneStatus, setHygieneStatus] = useState<Note>({ text: "" });
+  const [hygieneSaving, setHygieneSaving] = useState(false);
+  const [hygieneScanning, setHygieneScanning] = useState(false);
+
   const apply = useCallback((s: SchedulerSettings) => {
-    setPrivateSec(String(Math.round(Number(s.privateWakeMs) / 1000)));
+    setPrivateSec(String(Number((Number(s.privateWakeMs) / 1000).toFixed(2))));
     setGroupSec(String(Math.round(Number(s.groupWakeMs) / 1000)));
     setTaskSec(String(Math.round(Number(s.taskWakeMs) / 1000)));
   }, []);
@@ -162,15 +186,17 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [st, ufa, s, m, w, sr, ls, cl] = await Promise.all([
+      const [st, ufa, s, stCfg, m, w, sr, ls, cl, ph] = await Promise.all([
         request<SchedulerStatus>("/v1/scheduler/status"),
         request<UfaModeResponse>("/v1/ufa/mode").catch(() => null),
         request<SchedulerSettings>("/v1/scheduler"),
+        request<SteerSettingsResponse>("/v1/scheduler/steer").catch(() => null),
         request<MemoryReviewSettings>("/v1/memory-review"),
         request<WatchdogSettings>("/v1/watchdog"),
         request<SendReviewSettingsResponse>("/v1/send-review"),
         request<LimitStatus>("/v1/limits"),
         request<ContextLimitSettings>("/v1/context-limit"),
+        request<ProjectHygieneResponse>("/v1/project-hygiene").catch(() => null),
       ]);
       if (ufa) {
         setUfaInfo(ufa);
@@ -179,10 +205,15 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
         setUfaMode(st.paused ? "paused" : (st.ufa_adapter ?? "antigravity"));
       }
       apply(s);
+      if (stCfg) setSteer(stCfg);
       setMemoryReview(m);
       setWatchdog(w);
       setLimits(ls);
       setContextLimit(cl);
+      if (ph) {
+        setHygiene(ph);
+        setHygieneDraft(ph.settings);
+      }
       setSendReview({
         enabled: sr.enabled,
         defaultReview: sr.defaultReview,
@@ -209,7 +240,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
 
   const save = async () => {
     const fields: [keyof SchedulerSettings, string, string, boolean][] = [
-      ["privateWakeMs", privateSec, "私聊唤醒间隔", false],
+      ["privateWakeMs", privateSec, "私聊唤醒间隔", true],
       ["groupWakeMs", groupSec, "群聊唤醒间隔", true],
       ["taskWakeMs", taskSec, "任务群唤醒间隔", false],
     ];
@@ -236,6 +267,35 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
       setStatus({ text: `保存失败：${friendlyError(e)}`, error: true });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const saveSteer = async () => {
+    const confirmMs = Math.round(Number(steer.confirmWaitMs));
+    if (!Number.isFinite(confirmMs) || confirmMs < 0 || confirmMs > 30000) {
+      setSteerStatus({ text: "发后确认等待必须在 0~30000 毫秒之间", error: true });
+      return;
+    }
+    setSteerSaving(true);
+    setSteerStatus({ text: "" });
+    try {
+      const body: SteerSettings = {
+        onRunningMessage: steer.onRunningMessage,
+        stopCommand: steer.stopCommand,
+        confirmWaitMs: confirmMs,
+        pacingEnabled: steer.pacingEnabled,
+      };
+      setSteer(
+        await request<SteerSettingsResponse>("/v1/scheduler/steer", {
+          method: "PUT",
+          body,
+        }),
+      );
+      setSteerStatus({ text: "已保存" });
+    } catch (e) {
+      setSteerStatus({ text: `保存失败：${friendlyError(e)}`, error: true });
+    } finally {
+      setSteerSaving(false);
     }
   };
 
@@ -342,6 +402,52 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
       setContextLimitStatus({ text: `保存失败：${friendlyError(e)}`, error: true });
     } finally {
       setContextLimitSaving(false);
+    }
+  };
+
+  const saveHygiene = async () => {
+    if (!hygieneDraft) return;
+    setHygieneSaving(true);
+    setHygieneStatus({ text: "" });
+    try {
+      const res = await request<ProjectHygieneResponse>("/v1/project-hygiene", {
+        method: "PUT",
+        body: hygieneDraft,
+      });
+      setHygiene(res);
+      setHygieneDraft(res.settings);
+      setHygieneStatus({ text: "已保存" });
+    } catch (e) {
+      setHygieneStatus({ text: `保存失败：${friendlyError(e)}`, error: true });
+    } finally {
+      setHygieneSaving(false);
+    }
+  };
+
+  const triggerHygieneScan = async (dryRun: boolean) => {
+    setHygieneScanning(true);
+    setHygieneStatus({ text: "" });
+    try {
+      const res = await request<ProjectHygieneScanResult>("/v1/project-hygiene/scan", {
+        method: "POST",
+        body: { dryRun },
+      });
+      const fresh = await request<ProjectHygieneResponse>("/v1/project-hygiene");
+      setHygiene(fresh);
+      setHygieneDraft(fresh.settings);
+      if (dryRun) {
+        setHygieneStatus({
+          text: `预览：${res.report?.triggeredCount ?? 0} 个达标，${res.report?.notifyProjects.length ?? 0} 个待提醒`,
+        });
+      } else {
+        setHygieneStatus({
+          text: res.notified ? `已写日程推荐（${res.outcome}）` : `未触发（${res.outcome}）`,
+        });
+      }
+    } catch (e) {
+      setHygieneStatus({ text: `扫描失败：${friendlyError(e)}`, error: true });
+    } finally {
+      setHygieneScanning(false);
     }
   };
 
@@ -452,7 +558,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
           }
           hint={
             <>
-              单位：秒。群聊填 <code>0</code> 时消息只入库、不被 tick 或 @ 唤醒；私聊、任务、日程照常。
+              单位：秒。默认私聊 <code>5</code> 秒合句；群聊填 <code>0</code> 时消息只入库、不被 tick 或 @ 唤醒。
             </>
           }
           note={status}
@@ -466,8 +572,8 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
                 compact
                 className="tabular-nums"
                 type="number"
-                min={1}
-                step={1}
+                min={0}
+                step="any"
                 value={privateSec}
                 onChange={(e) => setPrivateSec(e.target.value)}
               />
@@ -492,6 +598,77 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
                 step={1}
                 value={taskSec}
                 onChange={(e) => setTaskSec(e.target.value)}
+              />
+            </CompactField>
+          </div>
+        </SettingCard>
+
+        <SettingCard
+          title="运行中纠偏与发送节奏"
+          badge={
+            <Badge variant={steer.supports_steer ? "done" : "info"}>
+              {steer.supports_steer ? "Pi 实时 Steer" : "AGY 桥接拦截"}
+            </Badge>
+          }
+          hint={
+            steer.supports_steer
+              ? "Pi 引擎支持运行中直接注入追加消息；建议保留默认发送确认与节奏以保准确。"
+              : "Antigravity 单轮进程不支持运行中直接注入，开启「实时纠偏」后将在建任务/写文件前拦截新消息并退回重判。"
+          }
+          note={steerStatus}
+          saving={steerSaving}
+          disabled={loading}
+          onSave={() => void saveSteer()}
+        >
+          <div className="grid grid-cols-2 gap-2 max-[520px]:grid-cols-1">
+            <CompactField label="运行中来新消息">
+              <Select
+                compact
+                value={steer.onRunningMessage}
+                onValueChange={(value) =>
+                  setSteer((x) => ({ ...x, onRunningMessage: value === "queue" ? "queue" : "steer" }))
+                }
+                options={[
+                  { value: "steer", label: "实时纠偏（推荐）" },
+                  { value: "queue", label: "排队等本轮结束" },
+                ]}
+                ariaLabel="运行中来新消息策略"
+              />
+            </CompactField>
+            <CompactField label="/stop 强制打断">
+              <Select
+                compact
+                value={steer.stopCommand ? "on" : "off"}
+                onValueChange={(value) => setSteer((x) => ({ ...x, stopCommand: value === "on" }))}
+                options={[
+                  { value: "on", label: "开启" },
+                  { value: "off", label: "关闭" },
+                ]}
+                ariaLabel="斜杠 stop 强制打断开关"
+              />
+            </CompactField>
+            <CompactField label="分条发送节奏（pacing）">
+              <Select
+                compact
+                value={steer.pacingEnabled ? "on" : "off"}
+                onValueChange={(value) => setSteer((x) => ({ ...x, pacingEnabled: value === "on" }))}
+                options={[
+                  { value: "on", label: "开启（默认）" },
+                  { value: "off", label: "关闭（立即连发）" },
+                ]}
+                ariaLabel="分条发送节奏"
+              />
+            </CompactField>
+            <CompactField label="发后确认等待（ms，默认 1000）">
+              <Input
+                compact
+                className="tabular-nums"
+                type="number"
+                min={0}
+                max={30000}
+                step={100}
+                value={steer.confirmWaitMs}
+                onChange={(e) => setSteer((x) => ({ ...x, confirmWaitMs: Number(e.target.value) }))}
               />
             </CompactField>
           </div>
@@ -630,6 +807,218 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
               />
             </CompactField>
           </div>
+        </SettingCard>
+
+        <SettingCard
+          title="项目定期整理（工作日 20:00）"
+          badge={
+            hygieneDraft ? (
+              <Badge variant={hygieneDraft.enabled ? "done" : "default"}>
+                {hygieneDraft.enabled ? "已开启" : "已关闭"}
+              </Badge>
+            ) : undefined
+          }
+          hint={
+            <>
+              扫描项目 <code>plan.md</code> / <code>context.md</code> 体量与任务跨度；达标时向日程池发建议（推荐{" "}
+              <code>{hygieneDraft?.skillName || "project-hygiene"}</code> + 高质量 worker）并建审批单。
+            </>
+          }
+          note={hygieneStatus}
+          saving={hygieneSaving}
+          disabled={!hygieneDraft}
+          onSave={() => void saveHygiene()}
+        >
+          {hygieneDraft && hygiene ? (
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-3 gap-2 max-[620px]:grid-cols-1">
+                <CompactField label="总开关">
+                  <Select
+                    compact
+                    value={hygieneDraft.enabled ? "on" : "off"}
+                    onValueChange={(value) => setHygieneDraft((x) => (x ? { ...x, enabled: value === "on" } : x))}
+                    options={[
+                      { value: "off", label: "关闭（默认）" },
+                      { value: "on", label: "开启（工作日定时）" },
+                    ]}
+                    ariaLabel="项目定期整理总开关"
+                  />
+                </CompactField>
+                <CompactField label="触发日">
+                  <Select
+                    compact
+                    value={hygieneDraft.workdaysOnly ? "workdays" : "daily"}
+                    onValueChange={(value) =>
+                      setHygieneDraft((x) => (x ? { ...x, workdaysOnly: value === "workdays" } : x))
+                    }
+                    options={[
+                      { value: "workdays", label: "仅工作日（周一~五）" },
+                      { value: "daily", label: "每天" },
+                    ]}
+                    ariaLabel="项目定期整理触发日"
+                  />
+                </CompactField>
+                <CompactField label="触发时刻（小时 0-23）">
+                  <Input
+                    compact
+                    className="tabular-nums"
+                    type="number"
+                    min={0}
+                    max={23}
+                    step={1}
+                    value={hygieneDraft.hour}
+                    onChange={(e) =>
+                      setHygieneDraft((x) => (x ? { ...x, hour: Number(e.target.value) } : x))
+                    }
+                  />
+                </CompactField>
+                <CompactField label="plan.md 阈值（字节）">
+                  <Input
+                    compact
+                    className="tabular-nums"
+                    type="number"
+                    min={512}
+                    max={1048576}
+                    step={512}
+                    value={hygieneDraft.planMaxBytes}
+                    onChange={(e) =>
+                      setHygieneDraft((x) => (x ? { ...x, planMaxBytes: Number(e.target.value) } : x))
+                    }
+                  />
+                </CompactField>
+                <CompactField label="未整理任务数阈值">
+                  <Input
+                    compact
+                    className="tabular-nums"
+                    type="number"
+                    min={1}
+                    max={10000}
+                    step={1}
+                    value={hygieneDraft.taskMinCount}
+                    onChange={(e) =>
+                      setHygieneDraft((x) => (x ? { ...x, taskMinCount: Number(e.target.value) } : x))
+                    }
+                  />
+                </CompactField>
+                <CompactField label="任务跨度阈值（天）">
+                  <Input
+                    compact
+                    className="tabular-nums"
+                    type="number"
+                    min={0}
+                    max={3650}
+                    step={1}
+                    value={hygieneDraft.taskMinSpanDays}
+                    onChange={(e) =>
+                      setHygieneDraft((x) => (x ? { ...x, taskMinSpanDays: Number(e.target.value) } : x))
+                    }
+                  />
+                </CompactField>
+              </div>
+              <div className="grid grid-cols-3 gap-2 max-[620px]:grid-cols-1">
+                <CompactField label="工作记忆上限（字）">
+                  <Input
+                    compact
+                    className="tabular-nums"
+                    type="number"
+                    min={500}
+                    max={200000}
+                    step={500}
+                    value={hygieneDraft.workingMemoryMaxChars}
+                    onChange={(e) =>
+                      setHygieneDraft((x) => (x ? { ...x, workingMemoryMaxChars: Number(e.target.value) } : x))
+                    }
+                  />
+                </CompactField>
+                <CompactField label="推荐高质量 worker（留空自动优选）">
+                  <Select
+                    compact
+                    value={hygieneDraft.recommendedExecutor || "auto"}
+                    onValueChange={(value) =>
+                      setHygieneDraft((x) =>
+                        x ? { ...x, recommendedExecutor: value === "auto" ? "" : value } : x,
+                      )
+                    }
+                    options={[
+                      {
+                        value: "auto",
+                        label: `自动优选（当前：${hygiene.report.recommendedWorker.executor}${hygiene.report.recommendedWorker.model ? ` · ${hygiene.report.recommendedWorker.model}` : ""}）`,
+                      },
+                      { value: "agy", label: "agy" },
+                      { value: "claude", label: "claude" },
+                      { value: "codex", label: "codex" },
+                      { value: "opencode", label: "opencode" },
+                    ]}
+                    ariaLabel="推荐高质量 worker"
+                  />
+                </CompactField>
+                <CompactField label="推荐模型覆盖（可选）">
+                  <Input
+                    compact
+                    placeholder="留空用执行器高配默认"
+                    value={hygieneDraft.recommendedModel}
+                    onChange={(e) =>
+                      setHygieneDraft((x) => (x ? { ...x, recommendedModel: e.target.value } : x))
+                    }
+                  />
+                </CompactField>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-surface2/50 px-2.5 py-2 text-[11px]">
+                <span className="text-muted">
+                  达标 <b className="text-text">{hygiene.report.triggeredCount}</b> 项 / 待提醒{" "}
+                  <b className="text-text">{hygiene.report.notifyProjects.length}</b> 项
+                  {hygiene.state.lastScanDay ? ` · 上次扫描 ${hygiene.state.lastScanDay}（${hygiene.state.lastOutcome || "-"}）` : ""}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    disabled={hygieneScanning}
+                    onClick={() => void triggerHygieneScan(true)}
+                  >
+                    仅预检
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    disabled={hygieneScanning}
+                    onClick={() => void triggerHygieneScan(false)}
+                  >
+                    {hygieneScanning ? "执行中…" : "立即推日程建议"}
+                  </Button>
+                </div>
+              </div>
+              {(hygiene.report.workingMemory.triggered || hygiene.report.projects.some((p) => p.triggered)) && (
+                <ul className="space-y-1 text-[11px] text-muted">
+                  {hygiene.report.workingMemory.triggered && (
+                    <li className="flex flex-wrap items-baseline justify-between gap-1 rounded bg-surface2/40 px-2 py-1">
+                      <span className="font-medium text-text">
+                        memory.md（工作记忆）
+                        {hygiene.report.workingMemory.suppressed
+                          ? `（已抑制：${hygiene.report.workingMemory.suppressed === "cooldown" ? "冷却中" : "已有进行中任务"}）`
+                          : ""}
+                      </span>
+                      <span>{hygiene.report.workingMemory.reason}</span>
+                    </li>
+                  )}
+                  {hygiene.report.projects
+                    .filter((p) => p.triggered)
+                    .slice(0, 6)
+                    .map((p) => (
+                      <li key={p.slug} className="flex flex-wrap items-baseline justify-between gap-1 rounded bg-surface2/40 px-2 py-1">
+                        <span className="font-medium text-text">
+                          {p.slug}
+                          {p.suppressed ? `（已抑制：${p.suppressed === "cooldown" ? "冷却中" : "已有进行中任务"}）` : ""}
+                        </span>
+                        <span>{p.reasons.join("；")}</span>
+                      </li>
+                    ))}
+                </ul>
+              )}
+            </div>
+          ) : (
+            <p className="text-[12px] text-muted">正在读取项目整理状态…</p>
+          )}
         </SettingCard>
 
         <SettingCard
