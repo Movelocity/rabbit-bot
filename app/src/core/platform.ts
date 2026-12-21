@@ -17,9 +17,32 @@ export function expandHome(p: string, home = os.homedir()): string {
   return raw.startsWith("~") ? path.join(home, raw.slice(1)) : raw;
 }
 
+const PROFILE_RE = /^[A-Za-z0-9._-]+$/;
+
+/** 解析并校验 RABBIT_BOT_PROFILE；未设置时返回空串。 */
+export function profileName(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = String(env.RABBIT_BOT_PROFILE ?? "").trim();
+  if (!raw) return "";
+  if (raw === "." || raw === ".." || !PROFILE_RE.test(raw)) {
+    throw new Error(`非法的 RABBIT_BOT_PROFILE="${raw}"：只允许字母、数字、点、下划线、连字符`);
+  }
+  return raw;
+}
+
+/** 返回 profile 根目录（~/.rabbit-bot/<profile>）；未启用 profile 时返回 null。 */
+export function profileDir(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string | null {
+  const name = profileName(env);
+  if (!name) return null;
+  const rootRaw = String(env.RABBIT_BOT_HOME ?? "").trim();
+  const root = rootRaw ? path.resolve(expandHome(rootRaw, home)) : path.join(home, ".rabbit-bot");
+  return path.join(root, name);
+}
+
 export function envFile(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
   const explicit = String(env.RABBIT_BOT_ENV_FILE ?? "").trim();
   if (explicit) return path.resolve(expandHome(explicit, home));
+  const pDir = profileDir(env, home);
+  if (pDir) return path.join(pDir, "credentials", "env");
   return path.join(home, ".config", "rabbit-bot", "env");
 }
 

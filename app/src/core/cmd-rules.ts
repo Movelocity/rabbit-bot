@@ -58,6 +58,7 @@ const DENY_PROGS = new Set([
 /** 凭据与密钥：无论白名单怎么写都不许读 */
 const CRED_PATTERNS: RegExp[] = [
   /\/\.config\/rabbit-bot\/env$/,
+  /\/\.rabbit-bot\/[^/]+\/credentials(\/|$)/,
   /\/\.ssh$/, /\/\.ssh\//,
   /\/\.hermes\/\.env$/,
   /\/\.hermes\/memories\//,

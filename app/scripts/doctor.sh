@@ -18,25 +18,40 @@ printf '  跑着 dist/main.js 的进程：%s' "$NODE_N"
 [ "$NODE_N" -gt 1 ] && printf '  ← 多了！同一时间只能有一个（会抢同一条飞书消息）'
 echo
 
+read -r DATA_DIR LOG_DIR RUNTIME_DIR CONTAINER INJECT_PORT SHELL_MODE API_STATE API_PORT <<< "$(npx tsx -e '
+  import { loadConfig } from "./src/config.ts";
+  const c = loadConfig({});
+  console.log([
+    c.dataDir,
+    c.logDir,
+    c.runtimeDir,
+    c.exec?.shell?.container ?? "rabbit-bot-sbx",
+    c.inject?.port ?? 3737,
+    c.exec?.shell?.enabled ? c.exec.shell.mode : "off",
+    c.api?.enabled === false ? "off" : "on",
+    c.api?.port ?? 3738,
+  ].join(" "));
+' 2>/dev/null || echo "$APP_DIR/data $APP_DIR/logs $HOME/.config/rabbit-bot/runtime rabbit-bot-sbx 3737 读取失败 unknown 3738")"
+INJECT_PORT="${RABBIT_BOT_INJECT_PORT:-$INJECT_PORT}"
+
 say "单实例锁"
-if [ -f data/run/main.pid ]; then
+if [ -f "$DATA_DIR/run/main.pid" ]; then
   # 锁文件是 JSON（pid/boot/startedAt/cmd），不能直接 cat 出来喂 kill
-  P=$(node -e 'try{console.log(JSON.parse(require("fs").readFileSync("data/run/main.pid","utf8")).pid)}catch{process.exit(1)}' 2>/dev/null || true)
+  P=$(node -e 'try{console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).pid)}catch{process.exit(1)}' "$DATA_DIR/run/main.pid" 2>/dev/null || true)
   if [ -n "${P:-}" ] && kill -0 "$P" 2>/dev/null; then echo "  main.pid=$P 活着 ✓"; else echo "  main.pid=${P:-解析失败} 已死（残留，删掉即可）"; fi
 else
-  echo "  data/run/main.pid 不存在（进程没起来，或者刚起）"
+  echo "  $DATA_DIR/run/main.pid 不存在（进程没起来，或者刚起）"
 fi
 
 say "本地注入口"
 # 用监听表探，不发请求——空 POST 会在服务端记一条「token 不对」的 WARN
-if lsof -nP -iTCP:"${RABBIT_BOT_INJECT_PORT:-3737}" -sTCP:LISTEN >/dev/null 2>&1; then
-  echo "  127.0.0.1:${RABBIT_BOT_INJECT_PORT:-3737} 在听 ✓（发消息用 npm run inject -- \"...\"）"
+if lsof -nP -iTCP:"$INJECT_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "  127.0.0.1:${INJECT_PORT} 在听 ✓（发消息用 npm run inject -- \"...\"）"
 else
   echo "  没在听（进程没起？）"
 fi
 
 say "沙盒 shell"
-SHELL_MODE=$(npx tsx -e 'import { loadConfig } from "./src/config.ts"; const s = loadConfig({}).exec.shell; console.log(s.enabled ? s.mode : "off")' 2>/dev/null || echo "读取失败")
 echo "  mode: ${SHELL_MODE}"
 if [ "$SHELL_MODE" = "host" ]; then
   printf '  \033[33m⚠ host 模式：命令直接跑在宿主机上，没有隔离，仅本地开发用\033[0m\n'
@@ -44,8 +59,8 @@ fi
 
 say "任务执行器默认模型"
 EXECUTOR="opencode"
-if [ -f data/run/executor.json ]; then
-  EXECUTOR=$(node -e 'try{console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).executor||"opencode")}catch{console.log("opencode")}' data/run/executor.json 2>/dev/null || echo opencode)
+if [ -f "$DATA_DIR/run/executor.json" ]; then
+  EXECUTOR=$(node -e 'try{console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).executor||"opencode")}catch{console.log("opencode")}' "$DATA_DIR/run/executor.json" 2>/dev/null || echo opencode)
 fi
 printf '  默认 worker：%s\n' "$EXECUTOR"
 if [ "$EXECUTOR" = "opencode" ]; then
@@ -71,12 +86,11 @@ if [ "$SHELL_MODE" = "host" ]; then
 elif [ "$SHELL_MODE" = "off" ] || [ "$SHELL_MODE" = "读取失败" ]; then
   echo "  shell 没开，跳过"
 else
-  docker inspect -f '  {{.State.Status}} | 镜像 {{.Config.Image}} | 网络 {{.HostConfig.NetworkMode}} | 内存 {{.HostConfig.Memory}}' rabbit-bot-sbx 2>/dev/null ||
+  docker inspect -f '  {{.State.Status}} | 镜像 {{.Config.Image}} | 网络 {{.HostConfig.NetworkMode}} | 内存 {{.HostConfig.Memory}}' "$CONTAINER" 2>/dev/null ||
     echo "  容器不存在（下次 sb run 会按 config.exec.shell 自建）"
 fi
 
 say "REST API"
-read -r API_STATE API_PORT <<< "$(npx tsx -e 'import { loadConfig } from "./src/config.ts"; const a = loadConfig({}).api; console.log(`${a?.enabled === false ? "off" : "on"} ${a?.port ?? 3738}`)' 2>/dev/null || echo 'unknown 3738')"
 echo "  配置：${API_STATE}（端口 ${API_PORT}）"
 if [ "$API_STATE" = "on" ]; then
   if lsof -nP -iTCP:"$API_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
@@ -84,24 +98,23 @@ if [ "$API_STATE" = "on" ]; then
   else
     echo "  没在听（进程没起？）"
   fi
-  if [ -f data/run/api.token ]; then echo "  token 文件在（data/run/api.token，不打印内容）"; else echo "  token 文件还没生成（首次启动时会建）"; fi
+  if [ -f "$DATA_DIR/run/api.token" ]; then echo "  token 文件在（$DATA_DIR/run/api.token，不打印内容）"; else echo "  token 文件还没生成（首次启动时会建）"; fi
 fi
 
 say "最近 24h 唤醒"
 node --input-type=module -e '
 import Database from "better-sqlite3";
-const db = new Database("data/rabbit-bot.db", { readonly: true });
+const db = new Database(process.argv[1], { readonly: true });
 const since = Date.now() - 24 * 3600 * 1000;
 const rows = db.prepare("select ts, json from wake_log where ts > ? order by id desc").all(since);
 const h = {};
 for (const r of rows) { const j = JSON.parse(r.json); const k = `${j.type ?? "?"}/${j.outcome ?? "?"}`; h[k] = (h[k] ?? 0) + 1; }
 const detail = Object.entries(h).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}×${v}`).join("  ");
 console.log(`  ${rows.length} 次  ${detail}`);
-' 2>/dev/null || echo "  读不到（db 不存在？）"
+' "$DATA_DIR/rabbit-bot.db" 2>/dev/null || echo "  读不到（db 不存在？）"
 
 say "体积"
-du -sh data logs 2>/dev/null | sed 's/^/  /'
-RUNTIME_DIR=$(npx tsx -e 'import { loadConfig } from "./src/config.ts"; console.log(loadConfig({}).runtimeDir)' 2>/dev/null || true)
+du -sh "$DATA_DIR" "$LOG_DIR" 2>/dev/null | sed 's/^/  /'
 if [ -n "$RUNTIME_DIR" ]; then
   printf '  runtime: %s（shared %s 个文件, files %s 个文件）\n' \
     "$RUNTIME_DIR" \
@@ -109,7 +122,7 @@ if [ -n "$RUNTIME_DIR" ]; then
     "$(find "$RUNTIME_DIR/files" -type f 2>/dev/null | wc -l | tr -d ' ')"
 fi
 printf '  data/media: %s 个文件\n' \
-  "$(find data/media -type f 2>/dev/null | wc -l | tr -d ' ')"
+  "$(find "$DATA_DIR/media" -type f 2>/dev/null | wc -l | tr -d ' ')"
 
 say "日志末尾"
-tail -3 logs/app.log 2>/dev/null | sed 's/^/  /' || echo "  （没有 logs/app.log）"
+tail -3 "$LOG_DIR/app.log" 2>/dev/null | sed 's/^/  /' || echo "  （没有 $LOG_DIR/app.log）"

@@ -5,8 +5,18 @@
 # token 从 ~/.config/rabbit-bot/env 读（RABBIT_BOT_INJECT_TOKEN），不打印。
 set -euo pipefail
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-ENV_FILE="${RABBIT_BOT_ENV_FILE:-$HOME/.config/rabbit-bot/env}"
-PORT="${RABBIT_BOT_INJECT_PORT:-3737}"
+if [ -n "${RABBIT_BOT_ENV_FILE:-}" ]; then
+  ENV_FILE="$RABBIT_BOT_ENV_FILE"
+elif [ -n "${RABBIT_BOT_PROFILE:-}" ]; then
+  ENV_FILE="${RABBIT_BOT_HOME:-$HOME/.rabbit-bot}/$RABBIT_BOT_PROFILE/credentials/env"
+else
+  ENV_FILE="$HOME/.config/rabbit-bot/env"
+fi
+if [ -n "${RABBIT_BOT_INJECT_PORT:-}" ]; then
+  PORT="$RABBIT_BOT_INJECT_PORT"
+else
+  PORT=$(cd "$APP_DIR" && npx tsx -e 'import { loadConfig } from "./src/config.ts"; console.log(loadConfig({}).inject?.port ?? 3737)' 2>/dev/null || echo 3737)
+fi
 
 MSG="${1:-}"
 # 用法：npm run inject -- "话" [发送者]；测试请加 INJECT_POOL=mock:test

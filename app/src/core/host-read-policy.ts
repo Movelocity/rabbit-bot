@@ -92,6 +92,10 @@ export function denyReason(abs: string, home: string): string | null {
   if (under(path.join(home, ".gnupg", "private-keys-v1.d"), abs)) return "GPG 私钥";
   if (under(path.join(home, "Library", "Keychains"), abs)) return "系统钥匙串";
   if (abs === path.join(home, ".config", "rabbit-bot", "env")) return "本 bot 的凭据文件";
+  const rbRoot = path.join(home, ".rabbit-bot");
+  if (under(rbRoot, abs) && /(?:^|[\\/])credentials(?:[\\/]|$)/.test(path.relative(rbRoot, abs))) {
+    return "本 bot 的凭据文件";
+  }
   if (/\/(Cookies|Login Data|Web Data)(-journal)?$/.test(abs)) return "浏览器登录数据";
   return null;
 }

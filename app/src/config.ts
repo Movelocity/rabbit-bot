@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expandHome, hostModeSupported } from "./core/platform.ts";
+import { expandHome, hostModeSupported, profileDir, profileName } from "./core/platform.ts";
 
 export interface ModelChoice {
   provider: string;
@@ -305,12 +305,28 @@ export function migrateLegacyKeys(raw: unknown, where: string): void {
 export function loadConfig(overrides?: unknown): Config {
   const base = readJson(path.join(APP_ROOT, "config/default.json"));
   migrateLegacyKeys(base, "config/default.json");
+  const defaultContainer = String((base as Config).exec?.shell?.container ?? "rabbit-bot-sbx");
   let cfg = base as Config;
+  const pName = profileName();
+  const pDir = profileDir();
+  if (pDir) {
+    cfg.runtimeDir = path.join(pDir, "runtime");
+    cfg.dataDir = path.join(pDir, "data");
+    cfg.logDir = path.join(pDir, "logs");
+  }
   const local = path.join(APP_ROOT, "config/local.json");
   if (fs.existsSync(local)) {
     const l = readJson(local);
     migrateLegacyKeys(l, "config/local.json");
     cfg = deepMerge(cfg, l);
+  }
+  if (pDir) {
+    const profileCfg = path.join(pDir, "config.json");
+    if (fs.existsSync(profileCfg)) {
+      const p = readJson(profileCfg);
+      migrateLegacyKeys(p, profileCfg);
+      cfg = deepMerge(cfg, p);
+    }
   }
   const extra = process.env.RABBIT_BOT_CONFIG;
   if (extra) {
@@ -323,8 +339,12 @@ export function loadConfig(overrides?: unknown): Config {
     cfg = deepMerge(cfg, overrides);
   }
   cfg.runtimeDir = path.resolve(expandHome(process.env.RABBIT_BOT_RUNTIME || cfg.runtimeDir));
-  cfg.dataDir = path.resolve(APP_ROOT, cfg.dataDir);
-  cfg.logDir = path.resolve(APP_ROOT, cfg.logDir);
+  cfg.dataDir = path.resolve(APP_ROOT, expandHome(cfg.dataDir));
+  cfg.logDir = path.resolve(APP_ROOT, expandHome(cfg.logDir));
+  if (pName && cfg.exec?.shell?.container === defaultContainer) {
+    const safeName = pName.replace(/[^A-Za-z0-9_.-]/g, "-");
+    cfg.exec.shell.container = `rabbit-bot-${safeName}-sbx`;
+  }
   // 桌面等个人路径只存 `~/...`，这里展开成当前机器的绝对路径
   cfg.paths = { ...cfg.paths, desktopDir: resolvePath(String(cfg.paths?.desktopDir ?? "~/Desktop")) };
   // 沙盒根默认就是运行时目录：和 ~/.config/rabbit-bot/runtime 是同一个地方，

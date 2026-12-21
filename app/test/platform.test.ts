@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  envFile, expandHome, hostModeSupported, isInside, isInsideWith, killPlan, procStartTimeCommand, resolveExecutable, spawnPlan,
+  envFile, expandHome, hostModeSupported, isInside, isInsideWith, killPlan, procStartTimeCommand, profileDir, profileName, resolveExecutable, spawnPlan,
 } from "../src/core/platform.ts";
 import { mountFingerprint, sandboxMountArgs, sandboxUserArgs } from "../src/core/shell-runner.ts";
 
@@ -16,10 +16,32 @@ test("expandHome：~ 和 ~/ 展开到给定家目录，其他原样", () => {
   assert.equal(expandHome("relative/path", "/home/u"), "relative/path");
 });
 
-test("envFile：RABBIT_BOT_ENV_FILE 优先，否则 ~/.config/rabbit-bot/env", () => {
+test("envFile：RABBIT_BOT_ENV_FILE 优先，其次 profile credentials/env，否则 ~/.config/rabbit-bot/env", () => {
   assert.equal(envFile({}, "/home/u"), path.join("/home/u", ".config", "rabbit-bot", "env"));
+  assert.equal(
+    envFile({ RABBIT_BOT_PROFILE: "profile-A" }, "/home/u"),
+    path.join("/home/u", ".rabbit-bot", "profile-A", "credentials", "env"),
+  );
+  assert.equal(
+    envFile({ RABBIT_BOT_PROFILE: "profile-A", RABBIT_BOT_HOME: "/srv/rb" }, "/home/u"),
+    path.resolve("/srv/rb", "profile-A", "credentials", "env"),
+  );
+  assert.equal(
+    envFile({ RABBIT_BOT_PROFILE: "profile-A", RABBIT_BOT_ENV_FILE: "/run/rb.env" }, "/home/u"),
+    path.resolve("/run/rb.env"),
+  );
   assert.equal(envFile({ RABBIT_BOT_ENV_FILE: "/run/rb.env" }, "/home/u"), path.resolve("/run/rb.env"));
   assert.equal(envFile({ RABBIT_BOT_ENV_FILE: "~/rb.env" }, "/home/u"), path.resolve("/home/u/rb.env"));
+});
+
+test("profileName / profileDir：合法名称解析，非法名称拒绝", () => {
+  assert.equal(profileName({}), "");
+  assert.equal(profileName({ RABBIT_BOT_PROFILE: "profile-A" }), "profile-A");
+  assert.equal(profileDir({}, "/home/u"), null);
+  assert.equal(profileDir({ RABBIT_BOT_PROFILE: "profile-A" }, "/home/u"), path.join("/home/u", ".rabbit-bot", "profile-A"));
+  assert.throws(() => profileName({ RABBIT_BOT_PROFILE: "../bad" }), /非法的 RABBIT_BOT_PROFILE/);
+  assert.throws(() => profileName({ RABBIT_BOT_PROFILE: "a/b" }), /非法的 RABBIT_BOT_PROFILE/);
+  assert.throws(() => profileName({ RABBIT_BOT_PROFILE: ".." }), /非法的 RABBIT_BOT_PROFILE/);
 });
 
 test("isInside：POSIX 大小写敏感，前缀目录不算包含", () => {
