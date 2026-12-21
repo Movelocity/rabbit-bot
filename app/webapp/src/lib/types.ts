@@ -662,8 +662,8 @@ export interface RuntimeFile {
   source: "runtime" | "repo" | "config";
 }
 
-export type UfaAdapter = "antigravity" | "pi";
-export type UfaMode = "antigravity" | "pi" | "paused";
+export type UfaAdapter = "antigravity" | "codex" | "pi";
+export type UfaMode = "antigravity" | "codex" | "pi" | "paused";
 
 export interface AgyCliStatus {
   available: boolean;
@@ -679,6 +679,7 @@ export interface UfaModeResponse {
   provider: string;
   model: string;
   agy: AgyCliStatus;
+  codex?: AgyCliStatus;
 }
 
 export interface ModelChoice {
@@ -694,10 +695,12 @@ export interface ModelSettings {
   choices: ModelChoice[];
   lastPi?: { provider: string; model: string };
   lastAgy?: string;
+  lastCodex?: string;
 }
 
 export interface ModelSettingsResponse extends ModelSettings {
   agy?: AgyCliStatus;
+  codex?: AgyCliStatus;
   available: { provider: string; model: string; name: string }[];
   available_error?: string;
 }
@@ -909,14 +912,23 @@ export interface ProfileEntry {
   current: boolean;
 }
 
+export interface ProfileTemplate {
+  id: string;
+  name: string;
+  summary: string;
+  defaultProfileName?: string;
+}
+
 export interface ProfilesSnapshot {
   current: string | null;
   root: string;
   profiles: ProfileEntry[];
+  templates?: ProfileTemplate[];
 }
 
 export interface CreateProfileResult {
   profile: ProfileEntry;
+  template?: string | null;
   started: boolean;
   startMessage: string;
 }

@@ -30,6 +30,7 @@ import { PiEngine, SwitchableEngine, resolveModel, type AgentEngine, type RunRes
 import { buildAbortNote } from "./agent/abort-note.ts";
 import { effectiveModelSettings, saveModelSettings, type ModelSettings } from "./ops/model-settings.ts";
 import { isAntigravityProvider, listAgyModels } from "./ops/agy.ts";
+import { listCodexModels } from "./ops/codex.ts";
 import { createTools, type RbExec } from "./agent/tools.ts";
 import { ApprovalGate } from "./core/approval.ts";
 import { TaskApprovalGate, formatTaskApprovalText, taskApprovalTimeoutMs, type TaskApprovalOutcome, type TaskApprovalTarget } from "./core/task-approval.ts";
@@ -66,6 +67,8 @@ export interface AppOptions {
   executorBin?: string;
   /** 测试注入：替换 Antigravity CLI 可执行文件 */
   agyBin?: string;
+  /** 测试注入：替换 Codex CLI 可执行文件 */
+  codexBin?: string;
 }
 
 /**
@@ -369,7 +372,7 @@ export class App {
     });
     this.engine = new SwitchableEngine({
       cfg, store: this.store, log: this.log, tools, systemPrompt: () => systemPrompt(cfg, this.emoji.commonIds(), this.store),
-      model: o.model, modelRuntime: o.modelRuntime, inMemorySessions: o.inMemorySessions, agyBin: o.agyBin,
+      model: o.model, modelRuntime: o.modelRuntime, inMemorySessions: o.inMemorySessions, agyBin: o.agyBin, codexBin: o.codexBin,
       beforeBridgeToolCall: (toolName, args) => this.guardBridgeToolCall(toolName, args),
       onUsage: (u) => this.store.addUsageEvent({ ...u, source: "llm" }),
     });
@@ -543,14 +546,20 @@ export class App {
     };
   }
 
-  /** 管理台：当前可用（有凭据）的模型，合并 Antigravity CLI 与 Pi 可用目录。 */
+  /** 管理台：当前可用（有凭据）的模型，合并 Antigravity CLI、Codex CLI 与 Pi 可用目录。 */
   async listAvailableModels(): Promise<{ provider: string; model: string; name: string }[]> {
     const [agy, available] = await Promise.all([
       listAgyModels(this.o.agyBin).catch(() => []),
       this.o.modelRuntime.getAvailable(),
     ]);
+    const codex = listCodexModels(this.o.codexBin).map((m) => ({
+      provider: m.provider,
+      model: m.model,
+      name: m.name,
+    }));
     return [
       ...agy,
+      ...codex,
       ...available.map((m) => ({
         provider: m.provider,
         model: m.id,
@@ -559,7 +568,7 @@ export class App {
     ];
   }
 
-  /** 管理台：切换主模型（支持在 Antigravity CLI 与 Pi 引擎之间在线热切换）。 */
+  /** 管理台：切换主模型（支持在 Antigravity CLI、Codex CLI 与 Pi 引擎之间在线热切换）。 */
   async switchModel(provider: string, model: string): Promise<ModelSettings> {
     const current = effectiveModelSettings(this.o.cfg);
     if (this.queue.isBusy()) throw new Error("正在处理一条唤醒，等这轮结束后再切换");
@@ -567,7 +576,7 @@ export class App {
     const resolved = await resolveModel({
       ...cfg,
       llm: { ...cfg.llm, provider, model },
-    } as Config, { agyBin: this.o.agyBin });
+    } as Config, { agyBin: this.o.agyBin, codexBin: this.o.codexBin });
     if (current.provider === resolved.model.provider && current.model === resolved.model.id) {
       return current;
     }

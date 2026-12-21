@@ -1,0 +1,14 @@
+{
+  "id": "screenwriter",
+  "name": "创作编剧",
+  "summary": "故事结构、人物小传、分场大纲、对白润色与伏笔追踪",
+  "defaultProfileName": "profile-C",
+  "config": {
+    "agent": {
+      "name": "创作编剧"
+    },
+    "topics": {
+      "enabled": true
+    }
+  }
+}

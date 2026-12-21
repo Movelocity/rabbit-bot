@@ -1,0 +1,14 @@
+{
+  "id": "companion",
+  "name": "陪聊助理",
+  "summary": "轻松温暖、自然接话、记住日常偏好与聊天话题",
+  "defaultProfileName": "profile-B",
+  "config": {
+    "agent": {
+      "name": "陪聊助理"
+    },
+    "topics": {
+      "enabled": true
+    }
+  }
+}

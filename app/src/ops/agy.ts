@@ -9,12 +9,13 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { expandHome, resolveExecutable, spawnPlan } from "../core/platform.ts";
+import { isCodexProvider } from "./codex.ts";
 
 export const ANTIGRAVITY_PROVIDER = "antigravity";
 export const DEFAULT_AGY_MODEL = "gemini-4-carbon-medium";
 export const DEFAULT_AGY_WORKER_MODEL = "gemini-4-hydrogen-high";
 
-export type UfaAdapter = "antigravity" | "pi";
+export type UfaAdapter = "antigravity" | "codex" | "pi";
 
 export interface AgyCliStatus {
   available: boolean;
@@ -55,7 +56,9 @@ export function isAntigravityProvider(provider: unknown): boolean {
 }
 
 export function adapterOfProvider(provider: unknown): UfaAdapter {
-  return isAntigravityProvider(provider) ? "antigravity" : "pi";
+  if (isAntigravityProvider(provider)) return "antigravity";
+  if (isCodexProvider(provider)) return "codex";
+  return "pi";
 }
 
 /**

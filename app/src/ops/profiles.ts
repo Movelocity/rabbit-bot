@@ -19,14 +19,24 @@ export interface ProfileEntry {
   current: boolean;
 }
 
+export interface ProfileTemplate {
+  id: string;
+  name: string;
+  summary: string;
+  defaultProfileName?: string;
+  config?: Record<string, unknown>;
+}
+
 export interface ProfilesSnapshot {
   current: string | null;
   root: string;
   profiles: ProfileEntry[];
+  templates: ProfileTemplate[];
 }
 
 export interface CreateProfileInput {
   name: string;
+  template?: string;
   apiPort?: number;
   injectPort?: number;
   start?: boolean;
@@ -34,8 +44,58 @@ export interface CreateProfileInput {
 
 export interface CreateProfileResult {
   profile: ProfileEntry;
+  template: string | null;
   started: boolean;
   startMessage: string;
+}
+
+export const PROFILE_TEMPLATES_DIR = path.resolve(APP_ROOT, "templates", "profiles");
+
+export function listProfileTemplates(dir = PROFILE_TEMPLATES_DIR): ProfileTemplate[] {
+  if (!fs.existsSync(dir)) return [];
+  const order = new Map([["pm", 0], ["companion", 1], ["screenwriter", 2]]);
+  const out: ProfileTemplate[] = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!ent.isDirectory() || ent.name.startsWith(".")) continue;
+    const metaFile = path.join(dir, ent.name, "template.json");
+    if (!fs.existsSync(metaFile)) continue;
+    const meta = readJsonSafe(metaFile);
+    const id = String(meta.id ?? ent.name).trim();
+    const name = String(meta.name ?? id).trim();
+    if (!id || !name) continue;
+    out.push({
+      id,
+      name,
+      summary: String(meta.summary ?? "").trim(),
+      ...(typeof meta.defaultProfileName === "string" && meta.defaultProfileName.trim()
+        ? { defaultProfileName: meta.defaultProfileName.trim() }
+        : {}),
+      ...(meta.config && typeof meta.config === "object" && !Array.isArray(meta.config)
+        ? { config: meta.config as Record<string, unknown> }
+        : {}),
+    });
+  }
+  out.sort((a, b) => (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99) || a.id.localeCompare(b.id));
+  return out;
+}
+
+function copyTemplateFiles(templateDir: string, runtimeDir: string): void {
+  for (const name of ["persona.md", "memory.md"]) {
+    const src = path.join(templateDir, name);
+    if (fs.existsSync(src) && fs.statSync(src).isFile()) {
+      fs.copyFileSync(src, path.join(runtimeDir, name));
+    }
+  }
+  const promptSrc = path.join(templateDir, "prompt");
+  if (fs.existsSync(promptSrc) && fs.statSync(promptSrc).isDirectory()) {
+    const promptDst = path.join(runtimeDir, "prompt");
+    fs.mkdirSync(promptDst, { recursive: true });
+    for (const ent of fs.readdirSync(promptSrc, { withFileTypes: true })) {
+      if (ent.isFile() && ent.name.endsWith(".md")) {
+        fs.copyFileSync(path.join(promptSrc, ent.name), path.join(promptDst, ent.name));
+      }
+    }
+  }
 }
 
 export function profilesRoot(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
@@ -137,7 +197,7 @@ export function listProfiles(env: NodeJS.ProcessEnv = process.env, home = os.hom
       });
     }
   }
-  return { current, root, profiles };
+  return { current, root, profiles, templates: listProfileTemplates() };
 }
 
 function nextAvailablePorts(existing: ProfileEntry[]): { apiPort: number; injectPort: number } {
@@ -157,9 +217,17 @@ export function createProfile(
   input: CreateProfileInput,
   env: NodeJS.ProcessEnv = process.env,
   home = os.homedir(),
+  templatesDir = PROFILE_TEMPLATES_DIR,
 ): CreateProfileResult {
   const name = profileName({ RABBIT_BOT_PROFILE: input.name });
   if (!name) throw new Error("profile 名称不能为空");
+  const templateId = String(input.template ?? "").trim();
+  const matchedTemplate = templateId
+    ? listProfileTemplates(templatesDir).find((t) => t.id === templateId)
+    : undefined;
+  if (templateId && !matchedTemplate) {
+    throw new Error(`未知的 profile 模板：${templateId}`);
+  }
   const snap = listProfiles(env, home);
   const dir = path.join(snap.root, name);
   if (fs.existsSync(dir)) {
@@ -176,27 +244,30 @@ export function createProfile(
   }
   if (apiPort === injectPort) throw new Error("apiPort 和 injectPort 不能相同");
 
+  const runtimeDir = path.join(dir, "runtime");
   fs.mkdirSync(path.join(dir, "credentials"), { recursive: true });
   fs.mkdirSync(path.join(dir, "data"), { recursive: true });
   fs.mkdirSync(path.join(dir, "logs"), { recursive: true });
-  fs.mkdirSync(path.join(dir, "runtime", "shared"), { recursive: true });
+  fs.mkdirSync(path.join(runtimeDir, "shared"), { recursive: true });
   fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
 
   const safeContainer = `rabbit-bot-${name.replace(/[^A-Za-z0-9_.-]/g, "-")}-sbx`;
+  const baseConfig: Record<string, unknown> = {
+    ...(matchedTemplate?.config ?? {}),
+    inject: { port: injectPort },
+    api: { port: apiPort },
+    adapters: { feishu: { enabled: false } },
+    exec: { shell: { container: safeContainer } },
+  };
   fs.writeFileSync(
     path.join(dir, "config.json"),
-    JSON.stringify(
-      {
-        inject: { port: injectPort },
-        api: { port: apiPort },
-        adapters: { feishu: { enabled: false } },
-        exec: { shell: { container: safeContainer } },
-      },
-      null,
-      2,
-    ) + "\n",
+    JSON.stringify(baseConfig, null, 2) + "\n",
     "utf8",
   );
+
+  if (matchedTemplate) {
+    copyTemplateFiles(path.join(templatesDir, matchedTemplate.id), runtimeDir);
+  }
 
   const rbPath = path.join(dir, "bin", "rb");
   fs.writeFileSync(rbPath, renderBinRb(name), { mode: 0o755 });
@@ -219,5 +290,5 @@ export function createProfile(
   }
 
   const after = listProfiles(env, home).profiles.find((p) => p.name === name)!;
-  return { profile: after, started, startMessage };
+  return { profile: after, template: matchedTemplate?.id ?? null, started, startMessage };
 }

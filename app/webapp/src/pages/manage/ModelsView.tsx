@@ -43,8 +43,22 @@ interface ProviderGroup {
 const keyOf = (item: Pick<ProviderModelItem, "provider" | "model">) =>
   `${item.provider}\0${item.model}`;
 
-const adapterOf = (provider?: string): UfaAdapter =>
-  String(provider ?? "").trim().toLowerCase() === "antigravity" ? "antigravity" : "pi";
+const adapterOf = (provider?: string): UfaAdapter => {
+  const p = String(provider ?? "").trim().toLowerCase();
+  if (p === "antigravity") return "antigravity";
+  if (p === "codex") return "codex";
+  return "pi";
+};
+
+const adapterShortLabel = (adapter: UfaAdapter) =>
+  adapter === "antigravity" ? "agy" : adapter === "codex" ? "codex" : "pi";
+
+const adapterFullLabel = (adapter: UfaAdapter) =>
+  adapter === "antigravity"
+    ? "Antigravity CLI (agy)"
+    : adapter === "codex"
+      ? "Codex CLI (codex exec)"
+      : "Pi 内置引擎";
 
 function formatShortTime(ts: number): string {
   if (!ts) return "";
@@ -105,7 +119,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
   }, [reloadSignal, load]);
 
   const merged = (
-    saved: ModelSettings & { agy?: AgyCliStatus },
+    saved: ModelSettings & { agy?: AgyCliStatus; codex?: AgyCliStatus },
     previous: ModelSettingsResponse,
   ): ModelSettingsResponse => ({
     ...previous,
@@ -115,7 +129,9 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
     choices: saved.choices,
     lastPi: saved.lastPi ?? previous.lastPi,
     lastAgy: saved.lastAgy ?? previous.lastAgy,
+    lastCodex: saved.lastCodex ?? previous.lastCodex,
     agy: saved.agy ?? previous.agy,
+    codex: saved.codex ?? previous.codex,
   });
 
   const switchTo = async (target: { provider: string; model: string; name?: string }) => {
@@ -139,9 +155,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
       setExpanded((prev) => ({ ...prev, [saved.provider]: true }));
       window.dispatchEvent(new Event("rabbit-bot:scheduler-changed"));
       setStatus({
-        text: `已切换到 ${saved.provider}/${saved.model}（${
-          adapterOf(saved.provider) === "antigravity" ? "Antigravity CLI 适配" : "Pi 内置引擎"
-        }）；下一轮唤醒生效。`,
+        text: `已切换到 ${saved.provider}/${saved.model}（${adapterFullLabel(adapterOf(saved.provider))}）；下一轮唤醒生效。`,
       });
     } catch (e) {
       setStatus({ text: `切换失败：${friendlyError(e)}`, error: true });
@@ -156,10 +170,10 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
     if (currentAdapter === target) return;
     setSwitchingAdapter(target);
     setStatus({
-      text: `正在切换 UFA 适配引擎为 ${target === "antigravity" ? "Antigravity CLI" : "Pi 内置引擎"}…`,
+      text: `正在切换 UFA 适配引擎为 ${adapterFullLabel(target)}…`,
     });
     try {
-      const saved = await request<ModelSettings & { agy?: AgyCliStatus }>("/v1/llm/adapter", {
+      const saved = await request<ModelSettings & { agy?: AgyCliStatus; codex?: AgyCliStatus }>("/v1/llm/adapter", {
         method: "POST",
         body: { adapter: target },
       });
@@ -169,9 +183,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
       setExpanded((prev) => ({ ...prev, [saved.provider]: true }));
       window.dispatchEvent(new Event("rabbit-bot:scheduler-changed"));
       setStatus({
-        text: `UFA 已切换为 ${
-          target === "antigravity" ? "Antigravity CLI (agy)" : "Pi 内置引擎"
-        }（当前主模型：${saved.provider}/${saved.model}）。`,
+        text: `UFA 已切换为 ${adapterFullLabel(target)}（当前主模型：${saved.provider}/${saved.model}）。`,
       });
     } catch (e) {
       setStatus({ text: `切换适配引擎失败：${friendlyError(e)}`, error: true });
@@ -255,6 +267,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
     };
     pushUnique(data.provider, data.model);
     if (data.lastAgy) pushUnique("antigravity", data.lastAgy);
+    if (data.lastCodex) pushUnique("codex", data.lastCodex);
     if (data.lastPi) pushUnique(data.lastPi.provider, data.lastPi.model);
     return fallback;
   }, [data, recent]);
@@ -263,12 +276,17 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
     () => providerGroups.filter((g) => g.adapter === "antigravity"),
     [providerGroups],
   );
+  const codexGroups = useMemo(
+    () => providerGroups.filter((g) => g.adapter === "codex"),
+    [providerGroups],
+  );
   const piGroups = useMemo(
     () => providerGroups.filter((g) => g.adapter === "pi"),
     [providerGroups],
   );
 
-  const visibleGroups = scopeFilter === "antigravity" ? agyGroups : piGroups;
+  const visibleGroups =
+    scopeFilter === "antigravity" ? agyGroups : scopeFilter === "codex" ? codexGroups : piGroups;
   const visibleModelCount = useMemo(
     () => visibleGroups.reduce((sum, g) => sum + g.models.length, 0),
     [visibleGroups],
@@ -295,6 +313,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
 
   const currentAdapter: UfaAdapter = data ? (data.adapter ?? adapterOf(data.provider)) : "antigravity";
   const agy = data?.agy;
+  const codex = data?.codex;
   const busy = !!switching || !!switchingAdapter;
 
   return (
@@ -305,19 +324,24 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
         <CardHead>
           <div className="flex flex-wrap items-center gap-2">
             <CardTitle>UFA 适配引擎</CardTitle>
-            <Badge variant={currentAdapter === "antigravity" ? "done" : "info"}>
-              {currentAdapter === "antigravity" ? "Antigravity CLI (agy)" : "Pi 内置引擎"}
+            <Badge variant={currentAdapter === "pi" ? "info" : "done"}>
+              {adapterFullLabel(currentAdapter)}
             </Badge>
             {agy ? (
               <Badge variant={agy.available ? "default" : "warn"}>
                 {agy.available ? `agy ${agy.version}` : `agy 不可用：${agy.error || "未安装"}`}
               </Badge>
             ) : null}
+            {codex ? (
+              <Badge variant={codex.available ? "default" : "warn"}>
+                {codex.available ? codex.version : `codex 不可用：${codex.error || "未安装"}`}
+              </Badge>
+            ) : null}
           </div>
           <Badge variant="info">{data ? `${data.provider} / ${data.model}` : "—"}</Badge>
         </CardHead>
         <CardBody>
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div className="grid gap-2 sm:grid-cols-3">
             <button
               type="button"
               disabled={!data || busy}
@@ -342,6 +366,33 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
               <span className="font-mono text-[11.5px] text-muted">
                 {agy?.available ? `agy ${agy.version}` : "agy -p"}
                 {data?.lastAgy ? ` · ${data.lastAgy}` : ""}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!data || busy}
+              onClick={() => void switchAdapter("codex")}
+              className={cx(
+                "flex flex-col items-start gap-1 rounded-[11px] border px-3 py-2.5 text-left transition disabled:opacity-60",
+                currentAdapter === "codex"
+                  ? "border-accent bg-accent-soft/60"
+                  : "border-border bg-surface2 hover:border-accent/50",
+              )}
+            >
+              <div className="flex w-full items-center justify-between gap-2">
+                <span className="text-[13px] font-semibold text-text">Codex CLI</span>
+                <Badge variant={currentAdapter === "codex" ? "done" : "default"}>
+                  {switchingAdapter === "codex"
+                    ? "切换中…"
+                    : currentAdapter === "codex"
+                      ? "当前"
+                      : "切换"}
+                </Badge>
+              </div>
+              <span className="font-mono text-[11.5px] text-muted">
+                {codex?.available ? codex.version : "codex exec"}
+                {data?.lastCodex ? ` · ${data.lastCodex}` : ""}
               </span>
             </button>
 
@@ -417,8 +468,8 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
                         : "border-border bg-surface2 text-text hover:border-accent/50",
                     )}
                   >
-                    <Badge variant={adapterOf(entry.provider) === "antigravity" ? "info" : "default"}>
-                      {adapterOf(entry.provider) === "antigravity" ? "agy" : "pi"}
+                    <Badge variant={adapterOf(entry.provider) === "pi" ? "default" : "info"}>
+                      {adapterShortLabel(adapterOf(entry.provider))}
                     </Badge>
                     <span className="font-mono text-[12px]">
                       <span className="text-muted">{entry.provider} / </span>
@@ -444,8 +495,8 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
         <CardHead className="flex-wrap items-center gap-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <CardTitle>已配置供应商</CardTitle>
-            <Badge variant={scopeFilter === "antigravity" ? "info" : "default"}>
-              {scopeFilter === "antigravity" ? "agy" : "pi"}
+            <Badge variant={scopeFilter === "pi" ? "default" : "info"}>
+              {adapterShortLabel(scopeFilter)}
             </Badge>
             <Badge>
               {visibleGroups.length} 家 · {visibleModelCount} 个模型
@@ -456,6 +507,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
               {(
                 [
                   { id: "antigravity", label: "agy", count: agyGroups.length },
+                  { id: "codex", label: "codex", count: codexGroups.length },
                   { id: "pi", label: "pi", count: piGroups.length },
                 ] as const
               ).map((item) => {

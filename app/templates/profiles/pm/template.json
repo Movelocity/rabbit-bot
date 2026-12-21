@@ -1,0 +1,14 @@
+{
+  "id": "pm",
+  "name": "产品经理",
+  "summary": "需求拆解、任务派发与验收、进度跟进、风险提醒",
+  "defaultProfileName": "profile-A",
+  "config": {
+    "agent": {
+      "name": "产品经理助理"
+    },
+    "topics": {
+      "enabled": false
+    }
+  }
+}

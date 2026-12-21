@@ -20,6 +20,7 @@ export function ProfileSwitcher() {
   const rootRef = useRef<HTMLDivElement>(null);
 
   const [name, setName] = useState("");
+  const [template, setTemplate] = useState("");
   const [apiPort, setApiPort] = useState("");
   const [autoStart, setAutoStart] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -62,6 +63,7 @@ export function ProfileSwitcher() {
   const openCreateModal = () => {
     setOpen(false);
     setName("");
+    setTemplate("");
     setApiPort("");
     setAutoStart(true);
     setSubmitErr("");
@@ -83,6 +85,7 @@ export function ProfileSwitcher() {
         method: "POST",
         body: {
           name: trimmed,
+          template: template || undefined,
           apiPort: apiPort.trim() ? Number(apiPort.trim()) : undefined,
           start: autoStart,
         },
@@ -244,6 +247,53 @@ export function ProfileSwitcher() {
             </div>
           ) : (
             <form onSubmit={handleCreate} className="space-y-3.5 text-[13px]">
+              {(snap?.templates?.length ?? 0) > 0 && (
+                <div className="space-y-1.5">
+                  <span className="text-[12px] font-medium text-muted">角色模板</span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setTemplate("")}
+                      className={cx(
+                        "rounded-[9px] border px-2.5 py-2 text-left transition",
+                        template === ""
+                          ? "border-accent bg-accent-soft/60"
+                          : "border-border bg-surface2 hover:border-accent/50",
+                      )}
+                    >
+                      <div className="text-[12.5px] font-medium text-text">空白默认</div>
+                      <div className="mt-0.5 text-[11px] text-faint">沿用仓库默认人设</div>
+                    </button>
+                    {(snap?.templates ?? []).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          setTemplate(t.id);
+                          if (!name.trim() && t.defaultProfileName) {
+                            setName(t.defaultProfileName);
+                          }
+                        }}
+                        className={cx(
+                          "rounded-[9px] border px-2.5 py-2 text-left transition",
+                          template === t.id
+                            ? "border-accent bg-accent-soft/60"
+                            : "border-border bg-surface2 hover:border-accent/50",
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[12.5px] font-medium text-text">{t.name}</span>
+                          {t.defaultProfileName && (
+                            <span className="font-mono text-[10px] text-faint">{t.defaultProfileName}</span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 line-clamp-1 text-[11px] text-faint">{t.summary}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <label className="block space-y-1">
                 <span className="text-[12px] font-medium text-muted">Profile 名称</span>
                 <input

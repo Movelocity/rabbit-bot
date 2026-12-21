@@ -17,9 +17,14 @@ import { handoffPrompt } from "./prompt.ts";
 import { costUsd, splitUsage } from "../core/pricing.ts";
 import { runtimeDir } from "../core/runtime.ts";
 import { AgyEngine } from "./agy-engine.ts";
+import { CodexEngine } from "./codex-engine.ts";
 import {
-  ANTIGRAVITY_PROVIDER, agyModelLabel, isAntigravityProvider, normalizeAgyModelId, resolveAgyBin,
+  ANTIGRAVITY_PROVIDER, adapterOfProvider, agyModelLabel, isAntigravityProvider, normalizeAgyModelId, resolveAgyBin,
+  type UfaAdapter,
 } from "../ops/agy.ts";
+import {
+  CODEX_PROVIDER, codexModelContextWindow, codexModelLabel, isCodexProvider, resolveCodexBin,
+} from "../ops/codex.ts";
 
 export interface ToolLog { name: string; args: unknown; result: string; isError: boolean; ok?: boolean }
 export interface RunResult {
@@ -558,11 +563,13 @@ export class PiEngine implements AgentEngine {
 export class SwitchableEngine implements AgentEngine {
   private pi: PiEngine | null = null;
   private agy: AgyEngine | null = null;
-  private mode: "pi" | "antigravity";
+  private codex: CodexEngine | null = null;
+  private mode: UfaAdapter;
 
-  constructor(private d: PiEngineDeps & { agyBin?: string }) {
-    this.mode = isAntigravityProvider(d.model.provider) ? "antigravity" : "pi";
+  constructor(private d: PiEngineDeps & { agyBin?: string; codexBin?: string }) {
+    this.mode = adapterOfProvider(d.model.provider);
     if (this.mode === "antigravity") this.ensureAgy();
+    else if (this.mode === "codex") this.ensureCodex();
     else this.ensurePi();
   }
 
@@ -589,11 +596,31 @@ export class SwitchableEngine implements AgentEngine {
     return this.agy;
   }
 
-  private current(): AgentEngine {
-    return this.mode === "antigravity" ? this.ensureAgy() : this.ensurePi();
+  private ensureCodex(): CodexEngine {
+    if (!this.codex) {
+      this.codex = new CodexEngine({
+        cfg: this.d.cfg,
+        store: this.d.store,
+        log: this.d.log,
+        tools: this.d.tools,
+        systemPrompt: this.d.systemPrompt,
+        model: this.d.model,
+        inMemorySessions: this.d.inMemorySessions,
+        codexBin: this.d.codexBin,
+        beforeBridgeToolCall: this.d.beforeBridgeToolCall,
+        onUsage: this.d.onUsage,
+      });
+    }
+    return this.codex;
   }
 
-  get activeAdapter(): "pi" | "antigravity" {
+  private current(): AgentEngine {
+    if (this.mode === "antigravity") return this.ensureAgy();
+    if (this.mode === "codex") return this.ensureCodex();
+    return this.ensurePi();
+  }
+
+  get activeAdapter(): UfaAdapter {
     return this.mode;
   }
 
@@ -640,7 +667,7 @@ export class SwitchableEngine implements AgentEngine {
   }
 
   switchModel(model: Model<any>, modelRuntime: ModelRuntime): void {
-    const nextMode: "pi" | "antigravity" = isAntigravityProvider(model.provider) ? "antigravity" : "pi";
+    const nextMode: UfaAdapter = adapterOfProvider(model.provider);
     this.d.model = model;
     this.d.modelRuntime = modelRuntime;
     if (nextMode !== this.mode) {
@@ -651,11 +678,18 @@ export class SwitchableEngine implements AgentEngine {
       if (this.mode === "antigravity" && this.agy) {
         this.agy.resetSession();
       }
+      if (this.mode === "codex" && this.codex) {
+        this.codex.resetSession();
+      }
       this.mode = nextMode;
       if (nextMode === "antigravity") {
         const agy = this.ensureAgy();
         agy.syncPendingHandoffFromStore();
         agy.switchModel(model, modelRuntime);
+      } else if (nextMode === "codex") {
+        const codex = this.ensureCodex();
+        codex.syncPendingHandoffFromStore();
+        codex.switchModel(model, modelRuntime);
       } else {
         const pi = this.ensurePi();
         pi.switchModel(model, modelRuntime);
@@ -670,8 +704,25 @@ export class SwitchableEngine implements AgentEngine {
     await Promise.all([
       this.pi ? this.pi.dispose() : Promise.resolve(),
       this.agy ? this.agy.dispose() : Promise.resolve(),
+      this.codex ? this.codex.dispose() : Promise.resolve(),
     ]);
   }
+}
+
+export function createCodexModelDescriptor(rawModelId: string): Model<any> {
+  const id = String(rawModelId ?? "").trim();
+  return {
+    id,
+    name: codexModelLabel(id),
+    api: "codex-cli",
+    provider: CODEX_PROVIDER,
+    baseUrl: "codex://local",
+    reasoning: true,
+    input: ["text", "image"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: codexModelContextWindow(id),
+    maxTokens: 65_536,
+  } as unknown as Model<any>;
 }
 
 export function createAgyModelDescriptor(rawModelId: string, thinkingLevel?: string): Model<any> {
@@ -699,7 +750,7 @@ export function createAgyModelDescriptor(rawModelId: string, thinkingLevel?: str
  */
 export async function resolveModel(
   cfg: Config,
-  opts: { agyBin?: string } = {},
+  opts: { agyBin?: string; codexBin?: string } = {},
 ): Promise<{ model: Model<any>; modelRuntime: ModelRuntime }> {
   const piDir = path.join(cfg.dataDir, "pi-agent");
   fs.mkdirSync(piDir, { recursive: true });
@@ -714,6 +765,16 @@ export async function resolveModel(
     }
     const modelRuntime = await ModelRuntime.create({ authPath, modelsPath });
     const model = createAgyModelDescriptor(cfg.llm.model, cfg.llm.thinkingLevel);
+    return { model, modelRuntime };
+  }
+
+  if (isCodexProvider(cfg.llm.provider)) {
+    const bin = resolveCodexBin(opts.codexBin);
+    if (!bin) {
+      throw new Error("未找到 codex CLI：请先安装 Codex CLI 或设置环境变量 CODEX_BIN");
+    }
+    const modelRuntime = await ModelRuntime.create({ authPath, modelsPath });
+    const model = createCodexModelDescriptor(cfg.llm.model);
     return { model, modelRuntime };
   }
 

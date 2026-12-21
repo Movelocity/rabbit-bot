@@ -76,7 +76,7 @@ const ZERO_PRICE: ModelPrice = {
 export function isSubscriptionQuotaModel(model: string): boolean {
   const m = String(model ?? "").trim().toLowerCase();
   if (!m) return false;
-  if (m.startsWith("antigravity/")) return true;
+  if (m.startsWith("antigravity/") || m.startsWith("codex/")) return true;
   return /^(gemini-4-(carbon|neon|hydrogen)(-|$)|gemini-pro-orchestrator(-|$)|claude-(opus|sonnet)-5-5(-|$))/.test(m);
 }
 

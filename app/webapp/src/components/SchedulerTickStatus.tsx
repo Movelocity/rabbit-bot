@@ -95,7 +95,7 @@ export function SchedulerTickStatus() {
         </span>
       ) : status?.ufa_adapter ? (
         <span className="whitespace-nowrap rounded-full border border-accent/35 bg-accent-soft px-1.5 py-px text-[10px] font-semibold text-accent-ink max-[900px]:hidden">
-          {status.ufa_adapter === "antigravity" ? "AGY" : "Pi"}
+          {status.ufa_adapter === "antigravity" ? "AGY" : status.ufa_adapter === "codex" ? "Codex" : "Pi"}
         </span>
       ) : null}
 
@@ -137,7 +137,7 @@ export function SchedulerTickStatus() {
               <div className="flex justify-between gap-3">
                 <dt className="text-faint">UFA 引擎</dt>
                 <dd className="truncate font-mono text-[11px]">
-                  {status.ufa_adapter === "antigravity" ? "AGY" : "Pi"} · {status.ufa_model}
+                  {status.ufa_adapter === "antigravity" ? "AGY" : status.ufa_adapter === "codex" ? "Codex" : "Pi"} · {status.ufa_model}
                 </dd>
               </div>
             ) : null}

@@ -60,6 +60,7 @@ import {
   effectiveModelSettings, normalizeChoice, pickTargetForAdapter, saveModelSettings, MAX_MODEL_CHOICES, type ModelSettings,
 } from "./ops/model-settings.ts";
 import { ANTIGRAVITY_PROVIDER, probeAgy, type UfaAdapter } from "./ops/agy.ts";
+import { CODEX_PROVIDER, probeCodex } from "./ops/codex.ts";
 import { listSkills } from "./ops/skills.ts";
 import { configureExecutorCache, listExecutorsAsync, refreshExecutors } from "./ops/executors.ts";
 import { DEFAULT_EXECUTOR, EXECUTORS, isExecutor } from "./core/executor.ts";
@@ -117,6 +118,7 @@ export interface ApiDeps {
   executorBin?: string;
   /** 测试注入：替换 Antigravity CLI 可执行文件 */
   agyBin?: string;
+  codexBin?: string;
   /** 聊天中枢：网页直聊把用户消息直接 ingest 进池；没注入时 /v1/webchat/send 不可用 */
   hub?: Hub;
   /** 任务建好后发审批提示（原聊天或 IM 审批房）；不传则只能在 Web 任务页审批 */
@@ -548,8 +550,8 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
               try { available = await d.listModels(); }
               catch (e) { availableError = (e as Error).message; }
             }
-            const agy = await probeAgy(d.agyBin);
-            return reply(200, { ...settings, agy, available, ...(availableError ? { available_error: availableError } : {}) });
+            const [agy, codex] = await Promise.all([probeAgy(d.agyBin), probeCodex(d.codexBin)]);
+            return reply(200, { ...settings, agy, codex, available, ...(availableError ? { available_error: availableError } : {}) });
           }
           if (parts.length === 3 && parts[2] === "models" && method === "PUT") {
             if (!Array.isArray(body.choices)) throw new HttpError(400, "choices 要是数组");
@@ -572,8 +574,8 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
           if (parts.length === 3 && parts[2] === "adapter" && method === "POST") {
             if (!d.switchModel) throw new HttpError(400, "当前进程不支持切换 UFA 适配引擎");
             const adapterRaw = typeof body.adapter === "string" ? body.adapter.trim().toLowerCase() : "";
-            if (adapterRaw !== "antigravity" && adapterRaw !== "pi") {
-              throw new HttpError(400, "adapter 只能是 antigravity 或 pi");
+            if (adapterRaw !== "antigravity" && adapterRaw !== "codex" && adapterRaw !== "pi") {
+              throw new HttpError(400, "adapter 只能是 antigravity、codex 或 pi");
             }
             const adapter: UfaAdapter = adapterRaw;
             const explicitProvider = typeof body.provider === "string" ? body.provider.trim() : "";
@@ -581,7 +583,15 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
             let target: { provider: string; model: string } | null = null;
             if (adapter === "antigravity" && explicitModel) {
               target = { provider: ANTIGRAVITY_PROVIDER, model: explicitModel };
-            } else if (adapter === "pi" && explicitProvider && explicitModel && explicitProvider.toLowerCase() !== ANTIGRAVITY_PROVIDER) {
+            } else if (adapter === "codex" && explicitModel) {
+              target = { provider: CODEX_PROVIDER, model: explicitModel };
+            } else if (
+              adapter === "pi"
+              && explicitProvider
+              && explicitModel
+              && explicitProvider.toLowerCase() !== ANTIGRAVITY_PROVIDER
+              && explicitProvider.toLowerCase() !== CODEX_PROVIDER
+            ) {
               target = { provider: explicitProvider, model: explicitModel };
             } else {
               const available = d.listModels ? await d.listModels().catch(() => []) : [];
@@ -591,8 +601,8 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
               throw new HttpError(400, "尚未配置可用的 Pi 模型，请先在「对话模型」添加模型并配置凭据");
             }
             const saved = await d.switchModel(target.provider, target.model);
-            const agy = await probeAgy(d.agyBin);
-            return reply(200, { ...saved, agy });
+            const [agy, codex] = await Promise.all([probeAgy(d.agyBin), probeCodex(d.codexBin)]);
+            return reply(200, { ...saved, agy, codex });
           }
           throw new HttpError(404, "用法：GET|PUT /v1/llm/models、POST /v1/llm/switch {provider, model}、POST /v1/llm/adapter {adapter}");
         }
@@ -600,7 +610,7 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
           if (parts.length === 3 && parts[2] === "mode" && method === "GET") {
             const settings = effectiveModelSettings(d.cfg);
             const paused = d.store.isPaused();
-            const agy = await probeAgy(d.agyBin);
+            const [agy, codex] = await Promise.all([probeAgy(d.agyBin), probeCodex(d.codexBin)]);
             return reply(200, {
               mode: paused ? "paused" : settings.adapter,
               paused,
@@ -608,12 +618,13 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
               provider: settings.provider,
               model: settings.model,
               agy,
+              codex,
             });
           }
           if (parts.length === 3 && parts[2] === "mode" && (method === "PUT" || method === "POST")) {
             const mode = typeof body.mode === "string" ? body.mode.trim().toLowerCase() : "";
-            if (mode !== "antigravity" && mode !== "pi" && mode !== "paused") {
-              throw new HttpError(400, "mode 只能是 antigravity、pi 或 paused");
+            if (mode !== "antigravity" && mode !== "codex" && mode !== "pi" && mode !== "paused") {
+              throw new HttpError(400, "mode 只能是 antigravity、codex、pi 或 paused");
             }
             if (mode === "paused") {
               d.store.setPaused(true);
@@ -626,7 +637,15 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
               let target: { provider: string; model: string } | null = null;
               if (mode === "antigravity" && explicitModel) {
                 target = { provider: ANTIGRAVITY_PROVIDER, model: explicitModel };
-              } else if (mode === "pi" && explicitProvider && explicitModel && explicitProvider.toLowerCase() !== ANTIGRAVITY_PROVIDER) {
+              } else if (mode === "codex" && explicitModel) {
+                target = { provider: CODEX_PROVIDER, model: explicitModel };
+              } else if (
+                mode === "pi"
+                && explicitProvider
+                && explicitModel
+                && explicitProvider.toLowerCase() !== ANTIGRAVITY_PROVIDER
+                && explicitProvider.toLowerCase() !== CODEX_PROVIDER
+              ) {
                 target = { provider: explicitProvider, model: explicitModel };
               } else {
                 const available = d.listModels ? await d.listModels().catch(() => []) : [];
@@ -641,7 +660,7 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
             }
             const settings = effectiveModelSettings(d.cfg);
             const paused = d.store.isPaused();
-            const agy = await probeAgy(d.agyBin);
+            const [agy, codex] = await Promise.all([probeAgy(d.agyBin), probeCodex(d.codexBin)]);
             return reply(200, {
               mode: paused ? "paused" : settings.adapter,
               paused,
@@ -649,9 +668,10 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
               provider: settings.provider,
               model: settings.model,
               agy,
+              codex,
             });
           }
-          throw new HttpError(404, "用法：GET|PUT|POST /v1/ufa/mode {mode: 'antigravity'|'pi'|'paused'}");
+          throw new HttpError(404, "用法：GET|PUT|POST /v1/ufa/mode {mode: 'antigravity'|'codex'|'pi'|'paused'}");
         }
         case "users": {
           if (parts.length === 2 && method === "GET") return reply(200, d.store.listUsers());
@@ -1925,6 +1945,7 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
           if (parts.length === 2 && method === "POST") {
             return reply(201, createProfile({
               name: String(body.name ?? ""),
+              template: typeof body.template === "string" && body.template.trim() ? body.template.trim() : undefined,
               apiPort: body.apiPort !== undefined && body.apiPort !== "" ? Number(body.apiPort) : undefined,
               injectPort: body.injectPort !== undefined && body.injectPort !== "" ? Number(body.injectPort) : undefined,
               start: body.start === true,

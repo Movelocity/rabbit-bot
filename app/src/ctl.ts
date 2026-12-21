@@ -13,22 +13,30 @@ async function main() {
   const cfg = loadConfig();
   if (cmd === "models") {
     const { listAgyModels, probeAgy } = await import("./ops/agy.ts");
-    const agy = await probeAgy();
+    const { listCodexModels, probeCodex } = await import("./ops/codex.ts");
+    const [agy, codex] = await Promise.all([probeAgy(), probeCodex()]);
     if (agy.available && (!args[0] || args[0] === "antigravity")) {
       const agyList = await listAgyModels();
       const ids = agyList.map((m) => m.model);
       console.log(`antigravity [agy ${agy.version}] (${ids.length}): ${args[0] ? ids.join(", ") : ids.slice(0, 6).join(", ") + (ids.length > 6 ? " …" : "")}`);
     }
+    if (codex.available && (!args[0] || args[0] === "codex")) {
+      const codexList = listCodexModels();
+      const ids = codexList.map((m) => m.model);
+      console.log(`codex [${codex.version}] (${ids.length}): ${args[0] ? ids.join(", ") : ids.slice(0, 6).join(", ") + (ids.length > 6 ? " …" : "")}`);
+    }
     const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
     const rt = await ModelRuntime.create({ authPath: path.join(cfg.dataDir, "pi-agent/auth.json"), modelsPath: path.join(cfg.dataDir, "pi-agent/models.json") });
     const by = new Map<string, string[]>();
-    for (const m of rt.getModels(args[0] === "antigravity" ? "__none__" : args[0])) {
+    const filterArg = args[0] === "antigravity" || args[0] === "codex" ? "__none__" : args[0];
+    for (const m of rt.getModels(filterArg)) {
       (by.get(m.provider) ?? by.set(m.provider, []).get(m.provider)!).push(m.id);
     }
     for (const [p, ids] of by) console.log(`${p} (${ids.length}): ${args[0] ? ids.join(", ") : ids.slice(0, 6).join(", ") + (ids.length > 6 ? " …" : "")}`);
     const avail = await rt.getAvailable();
     const providers = [
       ...(agy.available ? ["antigravity"] : []),
+      ...(codex.available ? ["codex"] : []),
       ...new Set(avail.map((m) => m.provider)),
     ];
     console.log(`\n当前有凭据可用的 provider：${providers.join(", ") || "（无）"}`);

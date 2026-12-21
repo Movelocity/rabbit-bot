@@ -17,6 +17,7 @@ import {
   normalizeAgyModelId,
   type UfaAdapter,
 } from "./agy.ts";
+import { CODEX_PROVIDER, DEFAULT_CODEX_MODEL, isCodexProvider } from "./codex.ts";
 
 const FILE = "model-settings.json";
 export const MAX_MODEL_CHOICES = 50;
@@ -28,6 +29,11 @@ export interface ModelSettings {
   choices: ModelChoice[];
   lastPi?: { provider: string; model: string };
   lastAgy?: string;
+  lastCodex?: string;
+}
+
+function isCliProvider(provider: unknown): boolean {
+  return isAntigravityProvider(provider) || isCodexProvider(provider);
 }
 
 function normText(v: unknown): string {
@@ -42,6 +48,12 @@ function normProviderAndModel(providerRaw: string, modelRaw: string, thinkingLev
     return {
       provider: ANTIGRAVITY_PROVIDER,
       model: normalizeAgyModelId(rawModel, thinkingLevel),
+    };
+  }
+  if (isCodexProvider(provider)) {
+    return {
+      provider: CODEX_PROVIDER,
+      model: rawModel,
     };
   }
   return { provider, model: rawModel };
@@ -81,7 +93,7 @@ function parseLastPi(raw: unknown): { provider: string; model: string } | undefi
   const x = raw as Record<string, unknown>;
   const p = normText(x.provider);
   const m = normText(x.model);
-  if (!p || !m || isAntigravityProvider(p)) return undefined;
+  if (!p || !m || isCliProvider(p)) return undefined;
   return { provider: p, model: m };
 }
 
@@ -94,6 +106,7 @@ function readFile(cfg: Config): Partial<ModelSettings> {
       cfg.llm?.thinkingLevel,
     );
     const lastAgyRaw = normText(raw.lastAgy);
+    const lastCodexRaw = normText(raw.lastCodex);
     return {
       provider,
       model,
@@ -102,6 +115,7 @@ function readFile(cfg: Config): Partial<ModelSettings> {
         : undefined,
       lastPi: parseLastPi(raw.lastPi),
       lastAgy: lastAgyRaw ? normalizeAgyModelId(lastAgyRaw, cfg.llm?.thinkingLevel) : undefined,
+      lastCodex: lastCodexRaw || undefined,
     };
   } catch {
     return {};
@@ -116,19 +130,24 @@ function apply(
     choices: ModelChoice[];
     lastPi?: { provider: string; model: string };
     lastAgy?: string;
+    lastCodex?: string;
   },
 ): ModelSettings {
   const { provider, model } = normProviderAndModel(settings.provider, settings.model, cfg.llm?.thinkingLevel);
   const choices = ensureActive(settings.choices, provider, model);
   const adapter = adapterOfProvider(provider);
-  const fallbackPiChoice = choices.find((c) => !isAntigravityProvider(c.provider));
+  const fallbackPiChoice = choices.find((c) => !isCliProvider(c.provider));
   const fallbackAgyChoice = choices.find((c) => isAntigravityProvider(c.provider));
-  const lastPi = !isAntigravityProvider(provider) && provider && model
+  const fallbackCodexChoice = choices.find((c) => isCodexProvider(c.provider));
+  const lastPi = !isCliProvider(provider) && provider && model
     ? { provider, model }
     : settings.lastPi ?? (fallbackPiChoice ? { provider: fallbackPiChoice.provider, model: fallbackPiChoice.model } : undefined);
   const lastAgy = isAntigravityProvider(provider) && model
     ? model
     : settings.lastAgy ?? fallbackAgyChoice?.model ?? DEFAULT_AGY_MODEL;
+  const lastCodex = isCodexProvider(provider) && model
+    ? model
+    : settings.lastCodex ?? fallbackCodexChoice?.model ?? DEFAULT_CODEX_MODEL;
 
   const next: ModelSettings = {
     provider,
@@ -137,6 +156,7 @@ function apply(
     choices,
     ...(lastPi ? { lastPi } : {}),
     ...(lastAgy ? { lastAgy } : {}),
+    ...(lastCodex ? { lastCodex } : {}),
   };
   cfg.llm.provider = next.provider;
   cfg.llm.model = next.model;
@@ -156,6 +176,7 @@ export function effectiveModelSettings(cfg: Config): ModelSettings {
     choices,
     lastPi: saved.lastPi,
     lastAgy: saved.lastAgy,
+    lastCodex: saved.lastCodex,
   });
 }
 
@@ -172,6 +193,7 @@ export function loadModelSettings(cfg: Config): ModelSettings {
     choices,
     lastPi: saved.lastPi,
     lastAgy: saved.lastAgy,
+    lastCodex: saved.lastCodex,
   });
 }
 
@@ -194,6 +216,7 @@ export function saveModelSettings(cfg: Config, input: {
     choices,
     lastPi: current.lastPi,
     lastAgy: current.lastAgy,
+    lastCodex: current.lastCodex,
   });
   const file = runtimePath(cfg, FILE);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -217,13 +240,23 @@ export function pickTargetForAdapter(
       model: settings.lastAgy || agyChoice?.model || DEFAULT_AGY_MODEL,
     };
   }
-  if (!isAntigravityProvider(settings.provider) && settings.provider && settings.model) {
+  if (target === "codex") {
+    if (isCodexProvider(settings.provider) && settings.model) {
+      return { provider: CODEX_PROVIDER, model: settings.model };
+    }
+    const codexChoice = settings.choices.find((c) => isCodexProvider(c.provider));
+    return {
+      provider: CODEX_PROVIDER,
+      model: settings.lastCodex || codexChoice?.model || DEFAULT_CODEX_MODEL,
+    };
+  }
+  if (!isCliProvider(settings.provider) && settings.provider && settings.model) {
     return { provider: settings.provider, model: settings.model };
   }
   if (settings.lastPi) return settings.lastPi;
-  const piChoice = settings.choices.find((c) => !isAntigravityProvider(c.provider));
+  const piChoice = settings.choices.find((c) => !isCliProvider(c.provider));
   if (piChoice) return { provider: piChoice.provider, model: piChoice.model };
-  const availPi = available.find((a) => !isAntigravityProvider(a.provider));
+  const availPi = available.find((a) => !isCliProvider(a.provider));
   if (availPi) return { provider: availPi.provider, model: availPi.model };
   return null;
 }

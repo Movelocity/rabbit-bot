@@ -467,7 +467,9 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
             ? "已切至仅入池"
             : saved.mode === "antigravity"
               ? `已启用 Antigravity (${saved.model})`
-              : `已启用 Pi (${saved.model})`,
+              : saved.mode === "codex"
+                ? `已启用 Codex (${saved.model})`
+                : `已启用 Pi (${saved.model})`,
       });
       window.dispatchEvent(new Event("rabbit-bot:scheduler-changed"));
     } catch (e) {
@@ -510,7 +512,9 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
                 ? "仅入池"
                 : ufaMode === "antigravity"
                   ? "Antigravity 自动唤醒"
-                  : "Pi 自动唤醒"}
+                  : ufaMode === "codex"
+                    ? "Codex 自动唤醒"
+                    : "Pi 自动唤醒"}
             </Badge>
             {ufaInfo ? (
               <Badge variant="info">
@@ -519,7 +523,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
             ) : null}
           </div>
           <p className="mt-0.5 text-[11.5px] leading-[1.45] text-muted">
-            可在线切换由本机 <code className="font-mono">agy -p</code> 无头适配唤醒、内置 Pi 引擎唤醒，或关闭自动唤醒仅收发入池；具体模型可在「对话模型」中细分选择。
+            可在线切换由本机 <code className="font-mono">agy -p</code> 无头适配、<code className="font-mono">codex exec</code> 无头适配、内置 Pi 引擎唤醒，或关闭自动唤醒仅收发入池；具体模型可在「对话模型」中细分选择。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-[520px]:w-full">
@@ -531,6 +535,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
               onValueChange={(value) => setUfaMode(value as UfaMode)}
               options={[
                 { value: "antigravity", label: "Antigravity 适配（agy 自动唤醒）" },
+                { value: "codex", label: "Codex 适配（codex exec 自动唤醒）" },
                 { value: "pi", label: "Pi 内置引擎（API 自动唤醒）" },
                 { value: "paused", label: "关闭自动唤醒（仅收发入池）" },
               ]}
