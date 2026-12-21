@@ -52,6 +52,7 @@ import { listPrompts, markFreshSession, readPersona, readPrompt, writePersona, w
 import { imageRoots, listImages, resolveImagePath } from "./ops/images.ts";
 import { fetchWeb, searchWeb } from "./ops/web.ts";
 import { listSandboxFiles, readSandboxFile, writeSandboxFile } from "./ops/exec.ts";
+import { ProfileConflictError, createProfile, listProfiles } from "./ops/profiles.ts";
 import { listOutputs, listOutputTree, outputsRoot, readOutput, readOutputRaw } from "./ops/outputs.ts";
 import { issuesRoot, listIssues, listIssueTree, readIssue, readIssueRaw } from "./ops/issues.ts";
 import { readWorkingMemory } from "./core/working-memory.ts";
@@ -1917,13 +1918,27 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
           }
           throw new HttpError(404, "用法：GET /v1/sandbox/files?path=、GET|PUT /v1/sandbox/file?path=");
         }
+        case "profiles": {
+          if (parts.length === 2 && method === "GET") {
+            return reply(200, listProfiles());
+          }
+          if (parts.length === 2 && method === "POST") {
+            return reply(201, createProfile({
+              name: String(body.name ?? ""),
+              apiPort: body.apiPort !== undefined && body.apiPort !== "" ? Number(body.apiPort) : undefined,
+              injectPort: body.injectPort !== undefined && body.injectPort !== "" ? Number(body.injectPort) : undefined,
+              start: body.start === true,
+            }));
+          }
+          throw new HttpError(404, "用法：GET|POST /v1/profiles");
+        }
         default:
           throw new HttpError(404, `没有这个接口：${url.pathname}`);
       }
     } catch (e) {
       const err = e as Error;
       const status = e instanceof HttpError ? e.status
-        : e instanceof WorkerMismatchError || e instanceof ApprovalConflictError ? 409
+        : e instanceof WorkerMismatchError || e instanceof ApprovalConflictError || e instanceof ProfileConflictError ? 409
         : 400;
       if (status >= 500) d.log.error(`api ${method} ${url.pathname} 失败`, e);
       return fail(status, err.message);

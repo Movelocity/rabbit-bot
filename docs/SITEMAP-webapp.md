@@ -26,6 +26,7 @@
 | 设置 | `settings` | 大脑与记忆：`models` 引擎与模型路由（默认） · `memories` 长期记忆 · `graph` 业务图谱 · `skills` 技能 · `work-memory` 工作记忆；接入与安全：`bots` 机器人管理 · `schedules` 调度与日程 · `settings` 调度开关 · `approvals` 审批兜底 · `reads` 读取白名单 · `executors` 本地编程工具 · `persona` 提示词 · `users` 用户别名 · `task-stats` 任务统计 | SideNav（分组） | `bot=<platform>` 机器人详情；`id=<approvalId>` 选中审批 |
 
 > 引擎与模型切换统一放在「设置 → 引擎与模型路由」；概览右侧提供「切换模型」深链。顶栏不常驻快切入口。
+> 顶栏主导航居中；右上角常驻当前 Profile 切换器（可跳转到其他已启动 profile 的管理台端口，或弹窗新建 profile，不新增页面或路由层级）。
 
 ## URL 示例
 

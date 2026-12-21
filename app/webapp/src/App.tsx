@@ -17,6 +17,7 @@ import { cx } from "./lib/cx.ts";
 import { SchedulerTickStatus } from "./components/SchedulerTickStatus.tsx";
 import { FeishuStatus } from "./components/FeishuStatus.tsx";
 import { ApiStatus } from "./components/ApiStatus.tsx";
+import { ProfileSwitcher } from "./components/ProfileSwitcher.tsx";
 import { LoginPage } from "./pages/LoginPage.tsx";
 import { OverviewPage } from "./pages/OverviewPage.tsx";
 import { ChatPage } from "./pages/ChatPage.tsx";
@@ -165,18 +166,18 @@ function AppShell() {
   return (
     <ApiProvider token={token} onUnauthorized={handleUnauthorized}>
       <div className="flex h-dvh w-full flex-col overflow-hidden bg-bg text-text">
-        <header className="z-30 flex h-[58px] w-full min-w-0 flex-none items-center gap-3 border-b border-border bg-surface/85 px-4 backdrop-blur-md max-md:h-auto max-md:flex-wrap max-md:gap-2 max-md:px-3 max-md:py-2">
+        <header className="z-30 grid h-[58px] w-full min-w-0 flex-none grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-border bg-surface/85 px-4 backdrop-blur-md max-md:flex max-md:h-auto max-md:flex-wrap max-md:gap-2 max-md:px-3 max-md:py-2">
           <button
             type="button"
             onClick={() => navigate({ tab: "overview" })}
-            className="flex flex-none items-center gap-2 text-[15px] font-semibold tracking-tight text-text"
+            className="flex flex-none items-center gap-2 justify-self-start text-[15px] font-semibold tracking-tight text-text"
           >
             <img src={ICON_URL} alt="" className="size-7 flex-none rounded-[8px]" />
             <span className="max-[480px]:hidden">rabbit</span>
           </button>
 
           <nav
-            className="flex min-w-0 items-center gap-0.5 rounded-[10px] bg-surface2 p-[3px] max-md:order-3 max-md:w-full max-md:overflow-x-auto"
+            className="flex min-w-0 items-center justify-self-center gap-0.5 rounded-[10px] bg-surface2 p-[3px] max-md:order-3 max-md:w-full max-md:justify-center max-md:overflow-x-auto"
             aria-label="主导航"
           >
             {TAB_ITEMS.map(({ tab: item, label }) => {
@@ -200,7 +201,7 @@ function AppShell() {
             })}
           </nav>
 
-          <div className="ml-auto flex min-w-0 flex-none items-center gap-1.5">
+          <div className="ml-auto flex min-w-0 flex-none items-center justify-self-end gap-1.5">
             <div className="max-[1380px]:hidden">
               <SchedulerTickStatus />
             </div>
@@ -210,6 +211,7 @@ function AppShell() {
             <div className="max-[1380px]:hidden">
               <ApiStatus health={health} />
             </div>
+            <ProfileSwitcher />
             <button
               type="button"
               title="刷新当前页"

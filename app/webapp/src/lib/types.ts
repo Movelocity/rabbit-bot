@@ -895,3 +895,28 @@ export interface OutputNode {
   title?: string;
   children?: OutputNode[];
 }
+
+export interface ProfileEntry {
+  name: string;
+  dir: string;
+  apiPort: number;
+  injectPort: number;
+  hasCredentials: boolean;
+  hasBinRb: boolean;
+  running: boolean;
+  pid: number | null;
+  agentName: string | null;
+  current: boolean;
+}
+
+export interface ProfilesSnapshot {
+  current: string | null;
+  root: string;
+  profiles: ProfileEntry[];
+}
+
+export interface CreateProfileResult {
+  profile: ProfileEntry;
+  started: boolean;
+  startMessage: string;
+}

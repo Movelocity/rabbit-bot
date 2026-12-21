@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../src/config.ts";
+import { createProfile, listProfiles, ProfileConflictError } from "../src/ops/profiles.ts";
 import { denyReason } from "../src/core/host-read-policy.ts";
 import { classify } from "../src/core/cmd-rules.ts";
 
@@ -49,4 +50,31 @@ test("安全规则：拦截 ~/.rabbit-bot/<profile>/credentials/ 下的凭据读
 
   const cmd = classify(`cat ${credFile}`, { cwd: "/work", home, writableRoots: ["/work"], readRoots: [] });
   assert.equal(cmd.verdict, "deny");
+});
+
+test("listProfiles / createProfile：扫描并创建完整目录、config.json 与 bin/rb", () => {
+  const rbHome = fs.mkdtempSync(path.join(os.tmpdir(), "rb-ops-profiles-"));
+  const env = { RABBIT_BOT_HOME: rbHome, RABBIT_BOT_PROFILE: "profile-A" };
+  try {
+    const a = createProfile({ name: "profile-A", apiPort: 3738, injectPort: 3737 }, env);
+    assert.equal(a.profile.name, "profile-A");
+    assert.equal(a.profile.apiPort, 3738);
+    assert.equal(a.profile.hasBinRb, true);
+    assert.equal(fs.existsSync(path.join(rbHome, "profile-A", "credentials")), true);
+    assert.equal(fs.existsSync(path.join(rbHome, "profile-A", "runtime", "shared")), true);
+
+    const b = createProfile({ name: "profile-B" }, env);
+    assert.equal(b.profile.apiPort, 3748);
+    assert.equal(b.profile.injectPort, 3747);
+
+    const snap = listProfiles(env);
+    assert.equal(snap.current, "profile-A");
+    assert.equal(snap.profiles.length, 2);
+    assert.equal(snap.profiles[0]?.current, true);
+    assert.equal(snap.profiles[1]?.current, false);
+
+    assert.throws(() => createProfile({ name: "profile-B" }, env), ProfileConflictError);
+  } finally {
+    fs.rmSync(rbHome, { recursive: true, force: true });
+  }
 });

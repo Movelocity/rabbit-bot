@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useApi } from "../../lib/api-context.tsx";
 import { cx } from "../../lib/cx.ts";
 import { friendlyError } from "../../lib/format.ts";
@@ -58,7 +58,8 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
   const [data, setData] = useState<ModelSettingsResponse | null>(null);
   const [recent, setRecent] = useState<RecentModelEntry[]>(() => readRecentModels());
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [scopeFilter, setScopeFilter] = useState<"all" | UfaAdapter>("all");
+  const [scopeFilter, setScopeFilter] = useState<UfaAdapter>("antigravity");
+  const hasSyncedScope = useRef(false);
   const [query, setQuery] = useState("");
   const [showCustom, setShowCustom] = useState(false);
   const [customProvider, setCustomProvider] = useState("");
@@ -73,6 +74,10 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
       const next = await request<ModelSettingsResponse>("/v1/llm/models");
       setData(next);
       setRecent(readRecentModels());
+      if (!hasSyncedScope.current) {
+        hasSyncedScope.current = true;
+        setScopeFilter(next.adapter ?? adapterOf(next.provider));
+      }
       setExpanded((prev) =>
         Object.keys(prev).length > 0 || !next.provider
           ? prev
@@ -130,6 +135,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
       });
       setData((prev) => (prev ? merged(saved, prev) : prev));
       setRecent(recordRecentModel({ provider: saved.provider, model: saved.model, name: target.name }));
+      setScopeFilter(saved.adapter ?? adapterOf(saved.provider));
       setExpanded((prev) => ({ ...prev, [saved.provider]: true }));
       window.dispatchEvent(new Event("rabbit-bot:scheduler-changed"));
       setStatus({
@@ -159,6 +165,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
       });
       setData((prev) => (prev ? merged(saved, prev) : prev));
       setRecent(recordRecentModel({ provider: saved.provider, model: saved.model }));
+      setScopeFilter(target);
       setExpanded((prev) => ({ ...prev, [saved.provider]: true }));
       window.dispatchEvent(new Event("rabbit-bot:scheduler-changed"));
       setStatus({
@@ -252,11 +259,6 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
     return fallback;
   }, [data, recent]);
 
-  const totalModels = useMemo(
-    () => providerGroups.reduce((sum, g) => sum + g.models.length, 0),
-    [providerGroups],
-  );
-
   const agyGroups = useMemo(
     () => providerGroups.filter((g) => g.adapter === "antigravity"),
     [providerGroups],
@@ -266,11 +268,11 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
     [providerGroups],
   );
 
-  const visibleGroups = useMemo(() => {
-    if (scopeFilter === "antigravity") return agyGroups;
-    if (scopeFilter === "pi") return piGroups;
-    return providerGroups;
-  }, [scopeFilter, agyGroups, piGroups, providerGroups]);
+  const visibleGroups = scopeFilter === "antigravity" ? agyGroups : piGroups;
+  const visibleModelCount = useMemo(
+    () => visibleGroups.reduce((sum, g) => sum + g.models.length, 0),
+    [visibleGroups],
+  );
 
   const allExpanded =
     visibleGroups.length > 0 && visibleGroups.every((g) => expanded[g.provider]);
@@ -439,18 +441,20 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
       ) : null}
 
       <Card className="mt-2.5">
-        <CardHead>
+        <CardHead className="flex-wrap items-center gap-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <CardTitle>已配置供应商</CardTitle>
+            <Badge variant={scopeFilter === "antigravity" ? "info" : "default"}>
+              {scopeFilter === "antigravity" ? "agy" : "pi"}
+            </Badge>
             <Badge>
-              {providerGroups.length} 家 · {totalModels} 个模型
+              {visibleGroups.length} 家 · {visibleModelCount} 个模型
             </Badge>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <div className="inline-flex items-center rounded-[8px] border border-border bg-surface2 p-0.5 text-[11.5px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex h-8 shrink-0 items-center rounded-[8px] border border-border bg-surface2 p-0.5 text-[11.5px]">
               {(
                 [
-                  { id: "all", label: "全部", count: providerGroups.length },
                   { id: "antigravity", label: "agy", count: agyGroups.length },
                   { id: "pi", label: "pi", count: piGroups.length },
                 ] as const
@@ -462,7 +466,7 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
                     type="button"
                     onClick={() => setScopeFilter(item.id)}
                     className={cx(
-                      "rounded-[6px] px-2 py-0.5 transition",
+                      "inline-flex h-full items-center whitespace-nowrap rounded-[6px] px-2.5 transition",
                       active
                         ? "bg-surface font-semibold text-text shadow-xs"
                         : "text-muted hover:text-text",
@@ -474,18 +478,26 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
                 );
               })}
             </div>
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索供应商或模型…"
-              className="h-7 w-[180px] text-[12px]"
-            />
+            <div className="w-[180px] shrink-0">
+              <Input
+                compact
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索供应商或模型…"
+                className="h-8 py-0 text-[12px]"
+              />
+            </div>
             {visibleGroups.length > 1 ? (
-              <Button variant="ghost" size="sm" onClick={toggleAll}>
+              <Button variant="ghost" size="sm" className="h-8 shrink-0 whitespace-nowrap" onClick={toggleAll}>
                 {allExpanded ? "全部收起" : "全部展开"}
               </Button>
             ) : null}
-            <Button variant="ghost" size="sm" onClick={() => setShowCustom((v) => !v)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 shrink-0 whitespace-nowrap"
+              onClick={() => setShowCustom((v) => !v)}
+            >
               {showCustom ? "收起手动指定" : "手动指定"}
             </Button>
           </div>
@@ -523,156 +535,104 @@ export function ModelsView({ reloadSignal }: { reloadSignal: number }) {
           {!visibleGroups.length ? (
             <Empty>
               {query.trim()
-                ? "没有匹配的供应商或模型。"
+                ? `当前 ${scopeFilter === "antigravity" ? "Antigravity (agy)" : "Pi"} 下没有匹配的供应商或模型。`
                 : scopeFilter === "antigravity"
                   ? "未探测到 Antigravity (agy) 模型。"
-                  : scopeFilter === "pi"
-                    ? "未探测到 Pi 引擎供应商模型。"
-                    : "未探测到可用模型。"}
+                  : "未探测到 Pi 引擎供应商模型。"}
             </Empty>
           ) : (
-            <div className="grid gap-3">
-              {(scopeFilter === "all"
-                ? [
-                    {
-                      id: "antigravity" as const,
-                      title: "Antigravity CLI (agy) 模型范围",
-                      groups: agyGroups,
-                    },
-                    {
-                      id: "pi" as const,
-                      title: "Pi 内置引擎模型范围",
-                      groups: piGroups,
-                    },
-                  ]
-                : [
-                    {
-                      id: scopeFilter,
-                      title:
-                        scopeFilter === "antigravity"
-                          ? "Antigravity CLI (agy) 模型范围"
-                          : "Pi 内置引擎模型范围",
-                      groups: visibleGroups,
-                    },
-                  ]
-              )
-                .filter((section) => section.groups.length > 0)
-                .map((section) => {
-                  const sectionModelCount = section.groups.reduce(
-                    (sum, g) => sum + g.models.length,
-                    0,
-                  );
-                  return (
-                    <div key={section.id} className="grid gap-1.5">
-                      <div className="flex items-center justify-between gap-2 px-0.5">
-                        <div className="flex items-center gap-1.5">
-                          <Badge variant={section.id === "antigravity" ? "info" : "default"}>
-                            {section.id === "antigravity" ? "agy" : "pi"}
-                          </Badge>
-                          <span className="text-[12px] font-medium text-muted">
-                            {section.title}
-                          </span>
-                        </div>
-                        <span className="font-mono text-[11px] text-faint">
-                          {section.groups.length} 家 · {sectionModelCount} 个模型
+            <div className="grid gap-2">
+              {visibleGroups.map((group) => {
+                const isOpen = Boolean(query.trim()) || Boolean(expanded[group.provider]);
+                return (
+                  <div
+                    key={group.provider}
+                    className={cx(
+                      "overflow-hidden rounded-[11px] border bg-surface2/55 transition-colors",
+                      group.hasActive ? "border-accent/45" : "border-border",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      onClick={() =>
+                        setExpanded((prev) => ({ ...prev, [group.provider]: !isOpen }))
+                      }
+                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-surface2"
+                    >
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <svg
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.7"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className={cx(
+                            "size-3.5 flex-none text-muted transition-transform",
+                            isOpen ? "rotate-90" : "",
+                          )}
+                          aria-hidden="true"
+                        >
+                          <path d="M6 3.5 10.5 8 6 12.5" />
+                        </svg>
+                        <span className="font-mono text-[13px] font-semibold text-text">
+                          {group.provider}
+                        </span>
+                        <span className="text-[11.5px] text-faint">
+                          {group.models.length} 个模型
                         </span>
                       </div>
-                      <div className="grid gap-2">
-                        {section.groups.map((group) => {
-                          const isOpen = Boolean(query.trim()) || Boolean(expanded[group.provider]);
+                      {group.hasActive && data ? (
+                        <Badge variant="done" className="max-w-[240px] truncate">
+                          使用中 · {data.model}
+                        </Badge>
+                      ) : null}
+                    </button>
+
+                    {isOpen ? (
+                      <div className="flex flex-wrap gap-1.5 border-t border-border bg-surface/65 p-2.5">
+                        {group.models.map((item) => {
+                          const active =
+                            data?.provider === item.provider &&
+                            data?.model === item.model;
+                          const key = keyOf(item);
+                          const isSwitching = switching === key;
                           return (
-                            <div
-                              key={group.provider}
+                            <button
+                              key={key}
+                              type="button"
+                              title={
+                                item.name ? `${item.model} · ${item.name}` : item.model
+                              }
+                              disabled={active || busy}
+                              onClick={() => void switchTo(item)}
                               className={cx(
-                                "overflow-hidden rounded-[11px] border bg-surface2/55 transition-colors",
-                                group.hasActive ? "border-accent/45" : "border-border",
+                                "inline-flex max-w-full items-center gap-1.5 rounded-[8px] border px-2.5 py-1 text-left transition disabled:cursor-default",
+                                active
+                                  ? "border-accent bg-accent-soft/75 font-medium text-text shadow-xs"
+                                  : "border-border/80 bg-surface2/75 text-muted hover:border-accent/55 hover:bg-surface2 hover:text-text disabled:opacity-60",
                               )}
                             >
-                              <button
-                                type="button"
-                                aria-expanded={isOpen}
-                                onClick={() =>
-                                  setExpanded((prev) => ({ ...prev, [group.provider]: !isOpen }))
-                                }
-                                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-surface2"
-                              >
-                                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                  <svg
-                                    viewBox="0 0 16 16"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="1.7"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    className={cx(
-                                      "size-3.5 flex-none text-muted transition-transform",
-                                      isOpen ? "rotate-90" : "",
-                                    )}
-                                    aria-hidden="true"
-                                  >
-                                    <path d="M6 3.5 10.5 8 6 12.5" />
-                                  </svg>
-                                  <span className="font-mono text-[13px] font-semibold text-text">
-                                    {group.provider}
-                                  </span>
-                                  <span className="text-[11.5px] text-faint">
-                                    {group.models.length} 个模型
-                                  </span>
-                                </div>
-                                {group.hasActive && data ? (
-                                  <Badge variant="done" className="max-w-[240px] truncate">
-                                    使用中 · {data.model}
-                                  </Badge>
-                                ) : null}
-                              </button>
-
-                              {isOpen ? (
-                                <div className="flex flex-wrap gap-1.5 border-t border-border bg-surface/65 p-2.5">
-                                  {group.models.map((item) => {
-                                    const active =
-                                      data?.provider === item.provider &&
-                                      data?.model === item.model;
-                                    const key = keyOf(item);
-                                    const isSwitching = switching === key;
-                                    return (
-                                      <button
-                                        key={key}
-                                        type="button"
-                                        title={
-                                          item.name ? `${item.model} · ${item.name}` : item.model
-                                        }
-                                        disabled={active || busy}
-                                        onClick={() => void switchTo(item)}
-                                        className={cx(
-                                          "inline-flex max-w-full items-center gap-1.5 rounded-[8px] border px-2.5 py-1 text-left transition disabled:cursor-default",
-                                          active
-                                            ? "border-accent bg-accent-soft/75 font-medium text-text shadow-xs"
-                                            : "border-border/80 bg-surface2/75 text-muted hover:border-accent/55 hover:bg-surface2 hover:text-text disabled:opacity-60",
-                                        )}
-                                      >
-                                        {active ? (
-                                          <span className="size-1.5 flex-none rounded-full bg-green" />
-                                        ) : null}
-                                        <span className="truncate font-mono text-[12px]">
-                                          {item.model}
-                                        </span>
-                                        {isSwitching ? (
-                                          <span className="text-[10.5px] text-accent-ink">
-                                            切换中…
-                                          </span>
-                                        ) : null}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
+                              {active ? (
+                                <span className="size-1.5 flex-none rounded-full bg-green" />
                               ) : null}
-                            </div>
+                              <span className="truncate font-mono text-[12px]">
+                                {item.model}
+                              </span>
+                              {isSwitching ? (
+                                <span className="text-[10.5px] text-accent-ink">
+                                  切换中…
+                                </span>
+                              ) : null}
+                            </button>
                           );
                         })}
                       </div>
-                    </div>
-                  );
-                })}
+                    ) : null}
+                  </div>
+                );
+              })}
             </div>
           )}
         </CardBody>
