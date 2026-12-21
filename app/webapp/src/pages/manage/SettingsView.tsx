@@ -394,7 +394,10 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
       setContextLimit(
         await request<ContextLimitSettings>("/v1/context-limit", {
           method: "PUT",
-          body: { tokenLimit: contextLimit.tokenLimit },
+          body: {
+            tokenLimit: contextLimit.tokenLimit,
+            strategy: contextLimit.strategy ?? "framework",
+          },
         }),
       );
       setContextLimitStatus({ text: "已保存，下一轮生效" });
@@ -1084,38 +1087,64 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
         </SettingCard>
 
         <SettingCard
-          title="上下文交接"
+          title="上下文压缩与交接"
           badge={
             contextLimit ? (
-              <Badge variant="info">{Math.round(contextLimit.tokenLimit / 1000)}k</Badge>
+              <Badge variant={contextLimit.strategy === "native" ? "done" : "info"}>
+                {contextLimit.strategy === "native"
+                  ? "CLI 原生"
+                  : `框架接管 · ${Math.round(contextLimit.tokenLimit / 1000)}k`}
+              </Badge>
             ) : undefined
           }
-          hint="上下文涨到这一档即自动写交接文档并切换新会话，避免越聊越贵与长上下文降智。下一轮生效。"
+          hint="框架接管会在上下文达到阈值时写交接文档并换新会话；CLI 原生把压缩交由 agy / codex 自身处理（内置 Pi 仍走框架接管）。下一轮生效。"
           note={contextLimitStatus}
           saving={contextLimitSaving}
           disabled={!contextLimit}
           onSave={() => void saveContextLimit()}
         >
           {contextLimit ? (
-            <CompactField label="上下文上限" className="sm:max-w-[220px]">
-              <Select
-                compact
-                value={String(contextLimit.tokenLimit)}
-                onValueChange={(value) =>
-                  setContextLimit((x) => (x ? { ...x, tokenLimit: Number(value) } : x))
-                }
-                options={[
-                  { value: "60000", label: "60k" },
-                  { value: "100000", label: "100k" },
-                  { value: "200000", label: "200k" },
-                  { value: "500000", label: "500k" },
-                  { value: "800000", label: "800k" },
-                ]}
-                ariaLabel="上下文交接阈值"
-              />
-            </CompactField>
+            <div className="flex flex-wrap gap-3">
+              <CompactField label="压缩策略" className="sm:max-w-[260px]">
+                <Select
+                  compact
+                  value={contextLimit.strategy ?? "framework"}
+                  onValueChange={(value) =>
+                    setContextLimit((x) =>
+                      x ? { ...x, strategy: value as "framework" | "native" } : x,
+                    )
+                  }
+                  options={[
+                    { value: "framework", label: "框架接管（写交接换会话）" },
+                    { value: "native", label: "底层 CLI 原生管理（agy / codex）" },
+                  ]}
+                  ariaLabel="上下文压缩策略"
+                />
+              </CompactField>
+              <CompactField
+                label="交接上限（框架接管时生效）"
+                className="sm:max-w-[220px]"
+              >
+                <Select
+                  compact
+                  value={String(contextLimit.tokenLimit)}
+                  disabled={(contextLimit.strategy ?? "framework") === "native"}
+                  onValueChange={(value) =>
+                    setContextLimit((x) => (x ? { ...x, tokenLimit: Number(value) } : x))
+                  }
+                  options={[
+                    { value: "60000", label: "60k" },
+                    { value: "100000", label: "100k" },
+                    { value: "200000", label: "200k" },
+                    { value: "500000", label: "500k" },
+                    { value: "800000", label: "800k" },
+                  ]}
+                  ariaLabel="上下文交接阈值"
+                />
+              </CompactField>
+            </div>
           ) : (
-            <p className="text-[12px] text-muted">正在读取上下文阈值…</p>
+            <p className="text-[12px] text-muted">正在读取上下文策略…</p>
           )}
         </SettingCard>
 

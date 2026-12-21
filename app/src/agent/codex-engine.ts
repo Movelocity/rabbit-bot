@@ -250,8 +250,9 @@ export class CodexEngine implements AgentEngine {
     }
 
     const ctxTokens = res.contextTokens ?? null;
-    const tooLong = !!limits.forceHandoff;
-    const nearLimit = ctxTokens !== null && ctxTokens >= this.d.cfg.handoff.contextTokenLimit;
+    const nativeCompaction = this.d.cfg.handoff.strategy === "native";
+    const tooLong = !nativeCompaction && !!limits.forceHandoff;
+    const nearLimit = !nativeCompaction && ctxTokens !== null && ctxTokens >= this.d.cfg.handoff.contextTokenLimit;
 
     if (res.aborted) {
       this.d.log.warn(`codex 本轮被中止（${res.abortReason ?? "aborted"}），丢弃会话，下一轮新建`);

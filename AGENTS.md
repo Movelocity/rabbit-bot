@@ -42,7 +42,7 @@ npm run start:dev     # 用 tsx 直接跑后端
 ## 改动后的构建要求
 
 - **前端（`app/webapp/src/`）改完必须重新构建**：`npm run web:build`，把产物写到 `app/web/`。只跑 typecheck 不会更新线上页面。
-- **后端（`app/src/`）改完必须 `npm run build`**，再 `pm2 restart rabbit-bot`；`pm2 restart` 不会编译。
-- 只改 `app/config/prompt/*.md` 时 `pm2 restart` 即可。
+- **后端（`app/src/`）改完必须 `npm run build`**，再 `pm2 restart rabbit-bot-profile-A`（或 `~/.rabbit-bot/<profile>/bin/rb restart`）；`pm2 restart` 不会编译。
+- 只改 `app/config/prompt/*.md` 时 `pm2 restart rabbit-bot-profile-A` 即可。
 - 改完前端或后端，至少跑对应的 typecheck（`npm run typecheck` / `npm run web:typecheck`）；涉及后端逻辑时跑 `npm test`。
 - 代码和测试不得出现真实人名

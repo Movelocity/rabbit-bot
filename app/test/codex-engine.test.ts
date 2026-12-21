@@ -10,6 +10,12 @@ import { CodexEngine } from "../src/agent/codex-engine.ts";
 import { readCodexModelsCache } from "../src/ops/codex.ts";
 import { adapterOfProvider } from "../src/ops/agy.ts";
 import { pickTargetForAdapter, saveModelSettings } from "../src/ops/model-settings.ts";
+import {
+  effectiveContextLimitSettings,
+  loadContextLimitSettings,
+  saveContextLimitSettings,
+  validateContextLimitSettings,
+} from "../src/ops/context-limit-settings.ts";
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -180,6 +186,67 @@ test("CodexEngine runs rb-ufa bridge, tracks non-duplicated cached usage, and re
     assert.ok(lines[1].includes("resume"));
     assert.ok(lines[1].includes("11111111-2222-3333-4444-555555555555"));
     assert.ok(!lines[1].includes("-C"));
+  } finally {
+    await engine.dispose();
+    store.close();
+    if (prevLog === undefined) delete process.env.FAKE_CODEX_ARGS_LOG;
+    else process.env.FAKE_CODEX_ARGS_LOG = prevLog;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("handoff strategy persists and native skips automatic handoff in CodexEngine", async () => {
+  const dir = makeTempDir("rb-codex-native-");
+  const argsLog = path.join(dir, "args.jsonl");
+  const prevLog = process.env.FAKE_CODEX_ARGS_LOG;
+  process.env.FAKE_CODEX_ARGS_LOG = argsLog;
+
+  const cfg = loadConfig();
+  cfg.runtimeDir = path.join(dir, "runtime");
+  cfg.dataDir = path.join(dir, "data");
+  cfg.llm = { ...cfg.llm, provider: "codex", model: "gpt-6.3-astra" };
+  cfg.handoff = { ...cfg.handoff, contextTokenLimit: 100_000, strategy: "native" };
+  fs.mkdirSync(cfg.runtimeDir, { recursive: true });
+  fs.mkdirSync(cfg.dataDir, { recursive: true });
+
+  const validated = validateContextLimitSettings({ strategy: "native" }, effectiveContextLimitSettings(cfg));
+  assert.equal(validated.strategy, "native");
+  saveContextLimitSettings(cfg, validated);
+  cfg.handoff.strategy = "framework";
+  const loaded = loadContextLimitSettings(cfg);
+  assert.equal(loaded?.strategy, "native");
+  assert.equal(cfg.handoff.strategy, "native");
+  cfg.handoff.contextTokenLimit = 100;
+
+  const store = new Store(path.join(cfg.dataDir, "test.db"));
+  const fakeBin = makeFakeCodex(dir);
+  const engine = new CodexEngine({
+    cfg,
+    store,
+    log: new Logger(null, true),
+    tools: [
+      {
+        name: "chat",
+        label: "chat",
+        description: "send chat",
+        parameters: { type: "object", properties: { action: { type: "string" } }, required: ["action"] } as any,
+        execute: async () => ({ content: [{ type: "text", text: "ok" }], details: { ok: true } }),
+      },
+    ],
+    systemPrompt: "sys",
+    model: { id: "gpt-6.3-astra", provider: "codex", name: "GPT-6.3-Astra" } as any,
+    codexBin: fakeBin,
+  });
+
+  try {
+    // 即使单轮 token (1060) 远超 contextTokenLimit (100) 且 forceHandoff=true，native 也不触发 handoff。
+    const r1 = await engine.run("hello", { tokensLeft: 100_000, callsLeft: 10, forceHandoff: true });
+    assert.equal(r1.handoffId, undefined);
+    const r2 = await engine.run("next", { tokensLeft: 100_000, callsLeft: 10, forceHandoff: true });
+    assert.equal(r2.assistantText, "resumed reply");
+    const lines = fs.readFileSync(argsLog, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]);
+    assert.equal(lines.length, 2, "不应额外发起 handoff 调用");
+    assert.ok(lines[1].includes("resume"));
   } finally {
     await engine.dispose();
     store.close();

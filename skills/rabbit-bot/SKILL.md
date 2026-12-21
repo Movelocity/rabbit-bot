@@ -27,7 +27,7 @@ description: rabbit-bot 项目技能组入口。处理 runtime/business 业务�
 ## 项目坐标
 
 - 代码：`app/`；默认提示词：`app/prompts/`；默认人设：`app/config/persona.md`
-- 运行时目录：`~/.config/rabbit-bot/runtime`（`RABBIT_BOT_RUNTIME` 可改）
+- 运行时目录：`~/.rabbit-bot/<profile>/runtime`（未启用 `RABBIT_BOT_PROFILE` 时默认 `~/.config/rabbit-bot/runtime`，可用 `RABBIT_BOT_RUNTIME` 覆盖）
 - 业务地图：`<runtime>/business/`，不是仓库里的 `app/`
 - 任务：`tasks` 表；worker 汇报在 `<runtime>/shared/task-<id>.md`
 - **UFA ＝ 主 agent**，也就是 rabbit-bot 这个进程本身（用户看到的话都是它说的）；只读查地图（`map` 工具），不直接写 business
@@ -46,7 +46,7 @@ description: rabbit-bot 项目技能组入口。处理 runtime/business 业务�
 - 具体怎么把需求谈清 / 排优先级 / 定预算 / 判立项 → `requirement-methods/`（Example Mapping、Impact Mapping、Shape Up Pitch、PR-FAQ）
 - 任务/审批/worker → 读 `app/prompts/system.md`、`docs/SPEC-*`
 - 部署 / 启动失败 / 升级 / 接飞书 / 网页直聊 → 读 `deploy/SKILL.md`（含一句话复制指令和确定性排障决策树）
-- 运维排障 → `deploy/SKILL.md`、`app/scripts/doctor.sh`、`app/logs/app.log`、`app/scripts/run.sh`
+- 运维排障 → `deploy/SKILL.md`、`app/scripts/doctor.sh`、`<logDir>/app.log`（如 `~/.rabbit-bot/<profile>/logs/app.log`）、`app/scripts/run.sh`
 
 ## 硬规则
 

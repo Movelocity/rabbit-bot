@@ -13,10 +13,11 @@
 | 源码 | `~/projects/rabbit-bot`（从 `~/Downloads/rabbit-bot-src.tar.gz` 解出，/tmp 只做临时解包） |
 | 应用根 | `~/projects/rabbit-bot/app` |
 | 运行时 | Node 26.7.0（homebrew，`engines` 要求 ≥22.19）、npm 11.19 |
-| 凭据 | `~/.config/rabbit-bot/env`（600，仓库外，run.sh 启动时 source） |
-| 网页登录密钥 | `app/data/run/api.token`（10 位，首次启动自动生成，0600；也可用 `RABBIT_BOT_API_TOKEN` 覆盖） |
-| 数据 | `app/data/rabbit-bot.db`（SQLite，WAL；含 pools/messages/plans/memories/handoffs） |
-| 日志 | `app/logs/pm2.out.log`、`app/logs/pm2.err.log`（应用自身日志打到 stdout，另有 `app/logs/app.log`） |
+| 凭据 | `~/.rabbit-bot/<profile>/credentials/env`（600，仓库外，`run.sh` 启动时 source；未设 `RABBIT_BOT_PROFILE` 时回退 `~/.config/rabbit-bot/env`） |
+| 网页登录密钥 | `~/.rabbit-bot/<profile>/data/run/api.token`（10 位，首次启动自动生成，0600；也可用 `RABBIT_BOT_API_TOKEN` 覆盖） |
+| 数据 | `~/.rabbit-bot/<profile>/data/rabbit-bot.db`（SQLite，WAL；含 pools/messages/plans/memories/handoffs） |
+| 日志 | `~/.rabbit-bot/<profile>/logs/pm2.out.log`、`pm2.err.log`、`app.log` |
+| Profile CLI | `~/.rabbit-bot/<profile>/bin/rb`（自动绑定 `RABBIT_BOT_PROFILE`，支持 `status` / `doctor` / `restart` / `logs` 等） |
 
 ## 进程托管
 
@@ -24,10 +25,10 @@
 
 ```bash
 cd ~/projects/rabbit-bot/app
-pm2 start ecosystem.config.cjs    # script=scripts/run.sh args=fg interpreter=/bin/bash
+RABBIT_BOT_PROFILE=profile-A pm2 start ecosystem.config.cjs    # 或 ~/.rabbit-bot/profile-A/bin/rb start
 pm2 save                          # 进程列表落 ~/.pm2/dump.pm2
-pm2 logs rabbit-bot --lines 50
-pm2 restart rabbit-bot
+pm2 logs rabbit-bot-profile-A --lines 50
+pm2 restart rabbit-bot-profile-A  # 或 ~/.rabbit-bot/profile-A/bin/rb restart
 ```
 
 - `ecosystem.config.cjs`：`stop_exit_codes: [2]` —— 凭据/配置缺失时退出码 2，不重启（避免 30s 崩溃循环）。
@@ -56,13 +57,13 @@ reaper 再起执行器），执行器与主服务没有父子关系：
 
 ### 升级 / 改完代码（清单）
 
-按改动范围选最小的一列执行，最后统一 `pm2 restart rabbit-bot`：
+按改动范围选最小的一列执行，最后统一 `pm2 restart rabbit-bot-profile-A`（或 `~/.rabbit-bot/profile-A/bin/rb restart`）：
 
 | 改动 | 命令 |
 |---|---|
-| 只改 `config/prompt/*.md`、`persona.md` | `pm2 restart rabbit-bot` |
-| 后端 `src/**` | `npm run build && pm2 restart rabbit-bot` |
-| 前端 `webapp/src/**` | `npm run web:build && pm2 restart rabbit-bot` |
+| 只改 `config/prompt/*.md`、`persona.md` | `pm2 restart rabbit-bot-profile-A` |
+| 后端 `src/**` | `npm run build && pm2 restart rabbit-bot-profile-A` |
+| 前端 `webapp/src/**` | `npm run web:build && pm2 restart rabbit-bot-profile-A` |
 | 依赖有变（`package-lock.json`） | `npm install --no-audit --no-fund && npm run build`（前端再 `npm run web:build`） |
 
 **`pm2 restart` 不编译。** 跑的是 `dist/main.js`，改 `src/*.ts` 之后必须 `npm run build`。

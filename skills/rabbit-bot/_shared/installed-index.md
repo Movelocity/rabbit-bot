@@ -34,4 +34,4 @@ description: rabbit-bot 项目技能组索引。处理业务地图、UFA/WA 任�
 - 人设/提示词 → `app/README.md` 的「定制它」；运行时优先，仓库默认份在 `app/prompts/` 和 `app/config/persona.md`
 - 任务/审批/worker → `app/prompts/system.md`、`docs/SPEC-*`
 - 部署 / 启动失败 / 升级 / 接飞书 / 网页直聊 → 读 `deploy`（含一句话复制指令和确定性排障决策树）
-- 运维排障 → `deploy`、`app/scripts/doctor.sh`、`app/logs/app.log`、`app/scripts/run.sh`
+- 运维排障 → `deploy`、`app/scripts/doctor.sh`、`<logDir>/app.log`、`app/scripts/run.sh`

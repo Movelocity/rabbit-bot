@@ -94,7 +94,7 @@ npx tsx -e 'import { loadConfig } from "./src/config.ts"; const c=loadConfig({})
 再看 env 是否存在（只输出 set/missing）：
 
 ```bash
-ENV_FILE="${RABBIT_BOT_ENV_FILE:-$HOME/.config/rabbit-bot/env}"
+ENV_FILE="${RABBIT_BOT_ENV_FILE:-$HOME/.rabbit-bot/${RABBIT_BOT_PROFILE:-profile-A}/credentials/env}"
 for v in DEEPSEEK_API_KEY FEISHU_APP_ID FEISHU_APP_SECRET MATRIX_TOKEN RABBIT_BOT_INJECT_TOKEN; do
   if grep -Eq "^${v}=.+" "$ENV_FILE" 2>/dev/null; then echo "$v set"; else echo "$v missing"; fi
 done
@@ -110,7 +110,7 @@ stat -f '%Lp' "$ENV_FILE" 2>/dev/null || stat -c '%a' "$ENV_FILE" 2>/dev/null
 - env 权限不是 600：`chmod 600 "$ENV_FILE"`。
 - `RABBIT_BOT_INJECT_TOKEN` 少于 16 位：重新生成；太短时注入口不启动。
 
-改完 `npm run build && pm2 restart rabbit-bot`，回 D0。不要在聊天里回显 key。
+改完 `npm run build && pm2 restart rabbit-bot-${RABBIT_BOT_PROFILE:-profile-A}`，回 D0。不要在聊天里回显 key。
 
 ## D4：单实例锁
 
@@ -231,11 +231,11 @@ ls -l dist/main.js src/main.ts
 
 | 改了什么 | 必须做什么 |
 |---|---|
-| `config/prompt/*.md`、`persona.md` | `pm2 restart rabbit-bot`（不用 build） |
-| 后端 `src/**` | `npm run build && pm2 restart rabbit-bot` |
-| 前端 `webapp/src/**` | `npm run web:build && pm2 restart rabbit-bot` |
-| `package-lock.json` / 依赖 | `npm install --no-audit --no-fund && npm run build && pm2 restart rabbit-bot` |
-| `config/local.json` | 重新读配置：`pm2 restart rabbit-bot` |
+| `config/prompt/*.md`、`persona.md` | `pm2 restart rabbit-bot-<profile>`（不用 build） |
+| 后端 `src/**` | `npm run build && pm2 restart rabbit-bot-<profile>` |
+| 前端 `webapp/src/**` | `npm run web:build && pm2 restart rabbit-bot-<profile>` |
+| `package-lock.json` / 依赖 | `npm install --no-audit --no-fund && npm run build && pm2 restart rabbit-bot-<profile>` |
+| `config/local.json` | 重新读配置：`pm2 restart rabbit-bot-<profile>` |
 
 `pm2 restart` 不编译，这是最常见的「进程 online 但行为没变」。构建后看 `dist/main.js` 的时间戳比 `src/main.ts` 新。
 

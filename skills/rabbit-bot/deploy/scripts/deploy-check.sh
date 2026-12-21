@@ -61,7 +61,13 @@ warn() { WARN=$((WARN+1)); printf 'WARN\t%s\t%s\n' "$1" "$2"; }
 bad()  { FAIL=$((FAIL+1)); printf 'FAIL\t%s\t%s\n' "$1" "$2"; }
 note() { printf 'INFO\t%s\t%s\n' "$1" "$2"; }
 
-ENV_FILE="${RABBIT_BOT_ENV_FILE:-$HOME/.config/rabbit-bot/env}"
+if [ -n "${RABBIT_BOT_ENV_FILE:-}" ]; then
+  ENV_FILE="$RABBIT_BOT_ENV_FILE"
+elif [ -n "${RABBIT_BOT_PROFILE:-}" ]; then
+  ENV_FILE="${RABBIT_BOT_HOME:-$HOME/.rabbit-bot}/$RABBIT_BOT_PROFILE/credentials/env"
+else
+  ENV_FILE="$HOME/.config/rabbit-bot/env"
+fi
 
 env_has() {
   local name="$1"
@@ -314,11 +320,12 @@ if [ "$LAYER" = "production" ] || { [ "$EXEC_MODE" = "docker" ] && [ "$LAYER" !=
   else
     OSTYPE="$(docker info --format '{{.OSType}}' 2>/dev/null || true)"
     if [ "$OSTYPE" = "linux" ]; then ok docker "OSType=linux"; else bad docker "OSType=${OSTYPE:-未知}：必须 Linux 容器"; fi
-    STATUS="$(docker inspect -f '{{.State.Status}}' rabbit-bot-sbx 2>/dev/null || true)"
+    CONTAINER=$(cd "$APP_DIR" && npx tsx -e 'import { loadConfig } from "./src/config.ts"; console.log(loadConfig({}).exec?.shell?.container ?? "rabbit-bot-sbx")' 2>/dev/null || echo "rabbit-bot-sbx")
+    STATUS="$(docker inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null || true)"
     if [ "$STATUS" = "running" ]; then
-      ok sandbox "rabbit-bot-sbx running"
+      ok sandbox "$CONTAINER running"
     elif [ -n "$STATUS" ]; then
-      warn sandbox "rabbit-bot-sbx ${STATUS}（下次 terminal 会自建）"
+      warn sandbox "$CONTAINER ${STATUS}（下次 terminal 会自建）"
     else
       warn sandbox "容器不存在（npm run sbx -- rebuild，或等首次 terminal 自建）"
     fi
@@ -327,11 +334,13 @@ fi
 
 # ---------- pm2 ----------
 if command -v pm2 >/dev/null 2>&1; then
-  PM2_STATE="$(pm2 jlist 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const a=JSON.parse(s);const p=a.find(x=>x?.name==="rabbit-bot");console.log(p?.pm2_env?.status||"missing")}catch{console.log("missing")}})' 2>/dev/null)"
+  PM2_NAME="${RABBIT_BOT_PROFILE:+rabbit-bot-${RABBIT_BOT_PROFILE}}"
+  PM2_NAME="${PM2_NAME:-rabbit-bot}"
+  PM2_STATE="$(pm2 jlist 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const a=JSON.parse(s);const p=a.find(x=>x?.name===process.argv[1])||a.find(x=>x?.name?.startsWith("rabbit-bot"));console.log(p?.pm2_env?.status||"missing")}catch{console.log("missing")}})' "$PM2_NAME" 2>/dev/null)"
   if [ "$PM2_STATE" = "online" ]; then
-    ok pm2 "rabbit-bot online"
+    ok pm2 "$PM2_NAME online"
   elif [ "$LAYER" = "production" ]; then
-    bad pm2 "rabbit-bot ${PM2_STATE:-missing}"
+    bad pm2 "$PM2_NAME ${PM2_STATE:-missing}"
   else
     warn pm2 "rabbit-bot ${PM2_STATE:-missing}"
   fi

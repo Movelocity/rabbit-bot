@@ -29,14 +29,14 @@ WSL2 内 `process.platform` 是 `linux`，`/bin/ps`、`bash`、`pgrep`、`lsof` 
 |---|---|
 | 源码 | 仓库根（本机示例 `~/projects/rabbit-bot`） |
 | 应用根 | `<repo>/app` |
-| 运行时目录 | `~/.config/rabbit-bot/runtime`（可用 `RABBIT_BOT_RUNTIME` 覆盖） |
-| 凭据 / env | `~/.config/rabbit-bot/env`（可用 `RABBIT_BOT_ENV_FILE` 覆盖） |
-| 数据 | `<app>/data/rabbit-bot.db` |
+| 运行时目录 | `~/.rabbit-bot/<profile>/runtime`（未设 profile 时 `~/.config/rabbit-bot/runtime`，可用 `RABBIT_BOT_RUNTIME` 覆盖） |
+| 凭据 / env | `~/.rabbit-bot/<profile>/credentials/env`（未设 profile 时 `~/.config/rabbit-bot/env`，可用 `RABBIT_BOT_ENV_FILE` 覆盖） |
+| 数据 | `~/.rabbit-bot/<profile>/data/rabbit-bot.db`（未设 profile 时 `<app>/data/rabbit-bot.db`） |
 | 任务文档 | `<runtimeDir>/.ufa/tasks/task-<id>.md` |
-| 执行器日志 | `<app>/data/tasks/<id>/runner.jsonl` |
-| 日志 | `<app>/logs/` |
+| 执行器日志 | `<dataDir>/tasks/<id>/runner.jsonl` |
+| 日志 | `~/.rabbit-bot/<profile>/logs/`（未设 profile 时 `<app>/logs/`） |
 
-- 运行时目录默认同时就是沙盒根：宿主看到 `~/.config/rabbit-bot/runtime/xxx`，容器里看到 `/work/xxx`。
+- 运行时目录默认同时就是沙盒根：宿主看到 `<runtimeDir>/xxx`，容器里看到 `/work/xxx`。
 - `exec.dir` 留空表示跟随运行时目录；只有显式配置时才需要另挂载。
 - 凭据只放仓库外，不要写进 `config/*.json`，不要提交。
 
@@ -128,8 +128,8 @@ cd <repo>/app
 npm install --no-audit --no-fund
 npm run build
 
-mkdir -p ~/.config/rabbit-bot
-cat > ~/.config/rabbit-bot/env <<'EOF'
+mkdir -p ~/.rabbit-bot/profile-A/credentials
+cat > ~/.rabbit-bot/profile-A/credentials/env <<'EOF'
 DEEPSEEK_API_KEY=...
 FEISHU_APP_ID=...
 FEISHU_APP_SECRET=...
@@ -137,7 +137,7 @@ FEISHU_APP_SECRET=...
 # 至少 16 位；太短时本地注入口不启动
 RABBIT_BOT_INJECT_TOKEN=...
 EOF
-chmod 600 ~/.config/rabbit-bot/env
+chmod 600 ~/.rabbit-bot/profile-A/credentials/env
 
 docker build -t rabbit-bot-sandbox:latest -f docker/sandbox.Dockerfile docker/
 npm install -g pm2          # 没装过 pm2 才需要
@@ -153,7 +153,7 @@ npm run doctor
 ### 4.2 Windows + WSL2
 
 1. 安装 WSL2 发行版（Ubuntu 即可）和 Docker Desktop。
-2. 在 WSL2 内完成 4.1 的全部步骤；源码和运行时目录都放 WSL 家目录（如 `~/projects/rabbit-bot`、`~/.config/rabbit-bot`），不要放 `/mnt/c/...`。
+2. 在 WSL2 内完成 4.1 的全部步骤；源码和运行时目录都放 WSL 家目录（如 `~/projects/rabbit-bot`、`~/.rabbit-bot`），不要放 `/mnt/c/...`。
 3. worker（opencode / mimo / codex / claude）也装在 WSL2 内，`RB_APP_DIR`、任务 `work_dir` 都用 WSL 路径。
 4. 从 Windows 侧访问管理台：WSL2 的 `localhost` 会转发到 Windows，直接打开 `http://localhost:3738`。
 5. PM2 开机自启：在 WSL2 内用 systemd 或登录脚本执行 `pm2 resurrect`；不要用 Windows 计划任务直接拉起 WSL 里的 pm2。
@@ -204,7 +204,7 @@ echo ok > /work/probe.txt && cat /work/probe.txt
 
 1. 建一个任务，确认管理台看到执行器启动。
 2. `stopTask` 后 `ps aux | grep -E 'opencode|mimo|codex|claude'` 无孤儿。
-3. `pm2 restart rabbit-bot` 后确认运行中的任务被接回（任务事件里有「已接回执行器进程」）。
+3. `pm2 restart rabbit-bot-<profile>` 后确认运行中的任务被接回（任务事件里有「已接回执行器进程」）。
 
 ## 6. 平台适配实现位置
 
@@ -290,7 +290,7 @@ cd app
 npm install --no-audit --no-fund
 npm run build
 npm run web:build       # 前端有改动时
-pm2 restart rabbit-bot
+pm2 restart rabbit-bot-<profile>
 ```
 
 - 只回滚代码：`git checkout <commit> -- app/src app/webapp` 后重新 build。

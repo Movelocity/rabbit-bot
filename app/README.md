@@ -23,18 +23,18 @@ npm run build
 
 ### 2. 写环境变量
 
-放仓库外，权限 600，`scripts/run.sh` 启动时 source：
+放仓库外，权限 600，`scripts/run.sh` 启动时 source（按 `RABBIT_BOT_PROFILE` 默认读取 `~/.rabbit-bot/<profile>/credentials/env`，未设时回退 `~/.config/rabbit-bot/env`）：
 
 ```bash
-mkdir -p ~/.config/rabbit-bot
-cat > ~/.config/rabbit-bot/env <<'EOF'
+mkdir -p ~/.rabbit-bot/profile-A/credentials
+cat > ~/.rabbit-bot/profile-A/credentials/env <<'EOF'
 DEEPSEEK_API_KEY=...
 FEISHU_APP_ID=...
 FEISHU_APP_SECRET=...
 # 启用 Matrix 时再填：MATRIX_TOKEN=...
 RABBIT_BOT_INJECT_TOKEN=...
 EOF
-chmod 600 ~/.config/rabbit-bot/env
+chmod 600 ~/.rabbit-bot/profile-A/credentials/env
 ```
 
 ### 3. 确认执行器的默认模型
@@ -70,7 +70,7 @@ npm run doctor                   # 进程 / 锁 / 注入口 / 沙盒 / 执行器
 npm install --no-audit --no-fund   # 依赖有变时
 npm run build                      # 后端改动必须
 npm run web:build                  # 前端改动必须
-pm2 restart rabbit-bot
+pm2 restart rabbit-bot-profile-A   # 或 ~/.rabbit-bot/profile-A/bin/rb restart
 ```
 
 只改 `config/prompt/*.md` 或 `persona.md` 不用 `build`，`pm2 restart` 即可。
@@ -84,11 +84,11 @@ pm2 restart rabbit-bot
 默认人设是 `app/config/persona.md`：小池，一个直接、说人话的 UFA，带完整的说话规则和工作汇报配方。
 想从最小模板自己写，再用 `app/config/persona.example.md`。
 
-三样东西都可以换，放运行时目录（默认 `~/.config/rabbit-bot/runtime/`，环境变量 `RABBIT_BOT_RUNTIME` 可改）：
+三样东西都可以换，放运行时目录（默认 `~/.rabbit-bot/<profile>/runtime/`，未设 profile 时为 `~/.config/rabbit-bot/runtime/`，环境变量 `RABBIT_BOT_RUNTIME` 可改）：
 
 ```bash
-mkdir -p ~/.config/rabbit-bot/runtime
-cp app/config/persona.md ~/.config/rabbit-bot/runtime/persona.md   # 然后改成你要的
+mkdir -p ~/.rabbit-bot/profile-A/runtime
+cp app/config/persona.md ~/.rabbit-bot/profile-A/runtime/persona.md   # 然后改成你要的
 ```
 
 | 路径 | 是什么 | 改完要不要重启 |
@@ -239,7 +239,7 @@ pid、命令行和退出码落在 `data/tasks/<id>/runner.state.json`（含 `ps`
 从 `system` 事件抓 `session_id`，从 `result` 事件抓 usage / `total_cost_usd`。CLI 用宿主全局安装的
 `claude`（PATH 上能找到），装在别处时用 `CLAUDE_BIN` 指定路径。
 
-鉴权沿用 Claude Code 自己的方式，在 `~/.config/rabbit-bot/env`（或 pm2 环境）里配：
+鉴权沿用 Claude Code 自己的方式，在 `~/.rabbit-bot/<profile>/credentials/env`（或 pm2 环境）里配：
 
 ```bash
 ANTHROPIC_API_KEY=...            # 或 ANTHROPIC_AUTH_TOKEN + ANTHROPIC_BASE_URL（代理 / 网关）

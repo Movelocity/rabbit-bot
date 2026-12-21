@@ -1323,7 +1323,7 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
           if (parts.length === 2 && method === "PUT") {
             let settings;
             try {
-              settings = validateContextLimitSettings(body);
+              settings = validateContextLimitSettings(body, effectiveContextLimitSettings(d.cfg));
             } catch (e) {
               throw new HttpError(400, (e as Error).message);
             }

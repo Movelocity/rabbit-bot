@@ -9,42 +9,60 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Config } from "../config.ts";
 
+export type HandoffStrategy = "framework" | "native";
+
 export interface ContextLimitSettings {
   tokenLimit: number;
+  strategy: HandoffStrategy;
 }
 
 /** 可选档位；默认 100k */
 export const CONTEXT_LIMIT_CHOICES = [60000, 100000, 200000, 500000, 800000] as const;
+export const HANDOFF_STRATEGIES = ["framework", "native"] as const;
 export const DEFAULT_CONTEXT_LIMIT = 100000;
+export const DEFAULT_HANDOFF_STRATEGY: HandoffStrategy = "framework";
 
 function settingsPath(cfg: Config): string {
   return path.join(cfg.dataDir, "run", "context-limit.json");
 }
 
 export function effectiveContextLimitSettings(cfg: Config): ContextLimitSettings {
-  return { tokenLimit: cfg.handoff.contextTokenLimit ?? DEFAULT_CONTEXT_LIMIT };
+  const strategy = cfg.handoff.strategy === "native" ? "native" : DEFAULT_HANDOFF_STRATEGY;
+  return {
+    tokenLimit: cfg.handoff.contextTokenLimit ?? DEFAULT_CONTEXT_LIMIT,
+    strategy,
+  };
 }
 
-export function validateContextLimitSettings(raw: unknown): ContextLimitSettings {
+export function validateContextLimitSettings(
+  raw: unknown,
+  fallback?: Partial<ContextLimitSettings>,
+): ContextLimitSettings {
   const o = raw !== null && typeof raw === "object" ? raw as Record<string, unknown> : {};
-  const v = o.tokenLimit;
+  const v = o.tokenLimit !== undefined ? o.tokenLimit : fallback?.tokenLimit;
   if (typeof v !== "number" || !Number.isInteger(v)) throw new Error("tokenLimit 必须是整数");
   if (!(CONTEXT_LIMIT_CHOICES as readonly number[]).includes(v)) {
     throw new Error(`tokenLimit 只能是 ${CONTEXT_LIMIT_CHOICES.join(" / ")}`);
   }
-  return { tokenLimit: v };
+  const s = o.strategy !== undefined ? o.strategy : (fallback?.strategy ?? DEFAULT_HANDOFF_STRATEGY);
+  if (s !== "framework" && s !== "native") {
+    throw new Error('strategy 只能是 "framework" 或 "native"');
+  }
+  return { tokenLimit: v, strategy: s };
 }
 
 export function applyContextLimitSettings(cfg: Config, s: ContextLimitSettings): void {
   cfg.handoff.contextTokenLimit = s.tokenLimit;
+  cfg.handoff.strategy = s.strategy;
 }
 
-/** 缺失字段沿用当前值；先校验、再落盘、最后应用，写失败就整体不动。 */
+/** 先校验、再落盘、最后应用，写失败就整体不动。 */
 export function saveContextLimitSettings(cfg: Config, s: ContextLimitSettings): void {
   const file = settingsPath(cfg);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify({
     tokenLimit: s.tokenLimit,
+    strategy: s.strategy,
     updated_at: new Date().toISOString(),
   }, null, 2) + "\n", "utf8");
 }
@@ -64,7 +82,7 @@ export function loadContextLimitSettings(
     return null;
   }
   try {
-    const settings = validateContextLimitSettings(raw);
+    const settings = validateContextLimitSettings(raw, effectiveContextLimitSettings(cfg));
     applyContextLimitSettings(cfg, settings);
     return settings;
   } catch (e) {

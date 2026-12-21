@@ -71,7 +71,7 @@ WA 返回后，UFA 必须**独立复核证据**，不得把 WA 自述直接当�
 npm --prefix app run ufa -- task get <id>
 ```
 
-- 核对 `handoff_path`（`app/data/handoffs/task-<id>.md`）与产物路径是否真实存在、测试/构建是否按 [AGENTS.md](../../../AGENTS.md) 跑通。
+- 核对 `handoff_path`（`<dataDir>/handoffs/task-<id>.md`，例如 `~/.rabbit-bot/<profile>/data/handoffs/task-<id>.md`）与产物路径是否真实存在、测试/构建是否按 [AGENTS.md](../../../AGENTS.md) 跑通。
 - 向用户汇报遵循 [reporting/SKILL.md](../../../skills/rabbit-bot/reporting/SKILL.md) 四段结构：
   1. **结论**（已完成 / 在跑 / 卡住 / 未验；坏消息放第一句）
   2. **依据**（`#<id>`、可点击文件链接、验证命令结果）

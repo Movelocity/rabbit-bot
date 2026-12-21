@@ -45,9 +45,13 @@ export interface LimitStatus extends LimitSettings {
   today: LimitToday;
 }
 
+export type HandoffStrategy = "framework" | "native";
+
 export interface ContextLimitSettings {
   /** 上下文涨到多少 token 就触发交接（另起新会话） */
   tokenLimit: number;
+  /** 压缩策略：framework=框架写交接换会话；native=底层 CLI（agy/codex）自行管理 */
+  strategy?: HandoffStrategy;
 }
 
 export interface PoolMessage {

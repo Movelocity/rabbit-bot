@@ -110,7 +110,7 @@ npm run demo
 }
 ```
 
-`provider/model` 得在 pi 的模型目录里（`npm run ctl -- models` 可查）。然后在 `~/.config/rabbit-bot/env` 里配这家服务商的 key 和 IM 凭据：
+`provider/model` 得在 pi 的模型目录里（`npm run ctl -- models` 可查）。然后在 `~/.rabbit-bot/<profile>/credentials/env`（未启用 profile 时为 `~/.config/rabbit-bot/env`）里配这家服务商的 key 和 IM 凭据：
 
 ```bash
 DEEPSEEK_API_KEY=...      # provider 用 openrouter 时改 OPENROUTER_API_KEY

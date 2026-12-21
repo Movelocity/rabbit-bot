@@ -26,7 +26,7 @@ opencode run "读 <repo>/skills/rabbit-bot/deploy/SKILL.md，按里面的 Agent 
 1. **一次只推进一层。** 第 0 层过了再进第 1 层；第 1 层过了再进第 2 层。不要跳层，也不要把飞书和生产常驻混在一步里。
 2. **每步都要有证据。** 跑命令、贴关键输出（不要贴密钥）、对照期望。只看文件存在不算通过。
 3. **未验证不报完成。** 缺 API Key、缺飞书应用、缺 Docker 时，按「人工卡点」停下并明确要什么；不要猜。
-4. **密钥只在 `~/.config/rabbit-bot/env`（权限 600）。** 不写进仓库、`config/*.json`、日志、任务文档或本技能。
+4. **密钥只在 `~/.rabbit-bot/<profile>/credentials/env`（未设 profile 时为 `~/.config/rabbit-bot/env`，权限 600）。** 不写进仓库、`config/*.json`、日志、任务文档或本技能。
 5. **同一时间只允许一个 rabbit-bot 进程。** 不要同时用 pm2 和手工 `run.sh`。
 6. **人工步骤单独标出。** 飞书建应用、发布、首次私聊、提供 LLM Key、设置 Web 密码，Agent 代做不了，必须停下来要。
 7. **只改仓库内和被明确允许的运行时目录。** 不顺手重构、不扩大范围。
@@ -134,7 +134,7 @@ L0 通过后再进 L1。
 如果当前环境没有 key，停下并只问这一句：
 
 ```text
-请把 DeepSeek API Key 放到 ~/.config/rabbit-bot/env 的 DEEPSEEK_API_KEY=（或告诉我改用哪个 provider），我再继续。
+请把 DeepSeek API Key 放到 ~/.rabbit-bot/<profile>/credentials/env 的 DEEPSEEK_API_KEY=（或告诉我改用哪个 provider），我再继续。
 ```
 
 不要用假 key，不要把 key 贴进聊天记录或仓库。
@@ -142,16 +142,17 @@ L0 通过后再进 L1。
 ### 3.2 写环境变量
 
 ```bash
-mkdir -p ~/.config/rabbit-bot
+ENV_FILE="${RABBIT_BOT_ENV_FILE:-$HOME/.rabbit-bot/${RABBIT_BOT_PROFILE:-profile-A}/credentials/env}"
+mkdir -p "$(dirname "$ENV_FILE")"
 # 已有 env 就追加/替换，不要整文件覆盖别人的凭据
-grep -q '^DEEPSEEK_API_KEY=' ~/.config/rabbit-bot/env 2>/dev/null || \
-  printf 'DEEPSEEK_API_KEY=<你的 key>\n' >> ~/.config/rabbit-bot/env
-grep -q '^RABBIT_BOT_INJECT_TOKEN=' ~/.config/rabbit-bot/env 2>/dev/null || \
-  printf 'RABBIT_BOT_INJECT_TOKEN=%s\n' "$(node -e 'console.log(require("crypto").randomBytes(24).toString("hex"))')" >> ~/.config/rabbit-bot/env
-chmod 600 ~/.config/rabbit-bot/env
+grep -q '^DEEPSEEK_API_KEY=' "$ENV_FILE" 2>/dev/null || \
+  printf 'DEEPSEEK_API_KEY=<你的 key>\n' >> "$ENV_FILE"
+grep -q '^RABBIT_BOT_INJECT_TOKEN=' "$ENV_FILE" 2>/dev/null || \
+  printf 'RABBIT_BOT_INJECT_TOKEN=%s\n' "$(node -e 'console.log(require("crypto").randomBytes(24).toString("hex"))')" >> "$ENV_FILE"
+chmod 600 "$ENV_FILE"
 ```
 
-期望：`stat -f '%Lp' ~/.config/rabbit-bot/env`（macOS）或 `stat -c '%a'`（Linux）输出 `600`；`RABBIT_BOT_INJECT_TOKEN` 至少 16 位。
+期望：`stat -f '%Lp' "$ENV_FILE"`（macOS）或 `stat -c '%a'`（Linux）输出 `600`；`RABBIT_BOT_INJECT_TOKEN` 至少 16 位。
 
 ### 3.3 写本机配置
 
@@ -233,16 +234,16 @@ bash <技能目录>/scripts/deploy-check.sh --layer web --roundtrip
 
 人工步骤完成后，Agent 做：
 
-1. 把 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 写进 `~/.config/rabbit-bot/env`（600，不打印）。
-2. `config/local.json` 改 `adapters.feishu.enabled: true`，保留 `webChat.enabled: true` 作为备用出口。
-3. `npm run build && pm2 restart rabbit-bot`。
-4. 检查日志：`pm2 logs rabbit-bot --lines 100` 里应出现飞书长连接建立，且没有 `缺少环境变量` / `open_id cross app`。
+1. 把 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 写进 `~/.rabbit-bot/<profile>/credentials/env`（600，不打印）。
+2. `config/local.json`（或 `<profileDir>/config.json`）改 `adapters.feishu.enabled: true`，保留 `webChat.enabled: true` 作为备用出口。
+3. `npm run build && pm2 restart rabbit-bot-<profile>`（或 `<profileDir>/bin/rb restart`）。
+4. 检查日志：`pm2 logs rabbit-bot-<profile> --lines 100` 里应出现飞书长连接建立，且没有 `缺少环境变量` / `open_id cross app`。
 5. 让用户在飞书私聊里发第一条消息。池由入站消息建立；**没有入站消息就不能主动发**。
 6. 验证回复：
 
 ```bash
 cd <repo>/app
-TOKEN="${RABBIT_BOT_API_TOKEN:-$(cat data/run/api.token)}"
+TOKEN="${RABBIT_BOT_API_TOKEN:-$(cat ~/.rabbit-bot/${RABBIT_BOT_PROFILE:-profile-A}/data/run/api.token)}"
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3738/v1/pools
 ```
 

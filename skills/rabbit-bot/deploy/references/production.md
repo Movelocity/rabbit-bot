@@ -36,7 +36,7 @@ docker build -t rabbit-bot-sandbox:latest -f docker/sandbox.Dockerfile docker/
 保留其他已有键。旧配置里的 `sandbox` 会被自动搬到 `exec`，但新写一律用 `exec`。
 
 ```bash
-npm run build && pm2 restart rabbit-bot
+npm run build && pm2 restart "rabbit-bot-${RABBIT_BOT_PROFILE:-profile-A}"
 cd <repo>/app && npm run doctor
 ```
 
@@ -88,14 +88,16 @@ pm2 describe rabbit-bot | grep -E "status|restarts|script path"
 
 ```bash
 cd <repo>/app
-pm2 stop rabbit-bot
-BACKUP="$HOME/rabbit-bot-backup-$(date +%Y%m%d-%H%M%S)"
+PROFILE="${RABBIT_BOT_PROFILE:-profile-A}"
+PROFILE_DIR="$HOME/.rabbit-bot/$PROFILE"
+pm2 stop "rabbit-bot-$PROFILE"
+BACKUP="$HOME/rabbit-bot-backup-$PROFILE-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$BACKUP"
-cp -a data/rabbit-bot.db data/rabbit-bot.db-wal data/rabbit-bot.db-shm "$BACKUP"/ 2>/dev/null || true
-cp -a "$HOME/.config/rabbit-bot/runtime" "$BACKUP/runtime"
-cp -a "$HOME/.config/rabbit-bot/env" "$BACKUP/env"
+cp -a "$PROFILE_DIR/data/rabbit-bot.db" "$PROFILE_DIR/data/rabbit-bot.db-wal" "$PROFILE_DIR/data/rabbit-bot.db-shm" "$BACKUP"/ 2>/dev/null || true
+cp -a "$PROFILE_DIR/runtime" "$BACKUP/runtime"
+cp -a "$PROFILE_DIR/credentials/env" "$BACKUP/env"
 chmod 700 "$BACKUP"
-pm2 start rabbit-bot
+pm2 start "rabbit-bot-$PROFILE"
 ```
 
 说明：
@@ -104,7 +106,7 @@ pm2 start rabbit-bot
 - runtime 里有 shared 汇报、files、media、prompt/persona，按需保留或排除大文件。
 - env 含密钥，备份目录权限 700，不要上传公共网盘。
 
-恢复：停服务，替换 `data/rabbit-bot.db*` 和 `runtime/`，再 `pm2 start rabbit-bot`。
+恢复：停服务，替换 `<profileDir>/data/rabbit-bot.db*` 和 `<profileDir>/runtime/`，再 `pm2 start "rabbit-bot-$PROFILE"`。
 
 ## 7. 升级
 
@@ -115,7 +117,7 @@ cd app
 npm install --no-audit --no-fund
 npm run build
 npm run web:build       # 只有前端有改动才需要
-pm2 restart rabbit-bot
+pm2 restart "rabbit-bot-${RABBIT_BOT_PROFILE:-profile-A}"
 ```
 
 验收：
@@ -132,7 +134,7 @@ cd <repo>
 git checkout <上一个稳定 commit> -- app/src app/webapp app/web
 cd app
 npm run build
-pm2 restart rabbit-bot
+pm2 restart "rabbit-bot-${RABBIT_BOT_PROFILE:-profile-A}"
 ```
 
 回滚数据：停服务，替换备份里的 SQLite（含 WAL/SHM），重启。回滚沙盒：`docker rm -f rabbit-bot-sbx`，下次 terminal 按当前配置重建。

@@ -1490,7 +1490,9 @@ export class App {
       : basePrompt;
     // 这个 session 已经聊掉多少 token：到顶就换个新会话接着聊，
     // 不然上下文越滚越大，每轮都按最贵的那档重发一遍。
-    const sessionLimit = cfg.handoff.sessionTokenLimit ?? 0;
+    const activeAdapter = "activeAdapter" in this.engine ? (this.engine as { activeAdapter?: string }).activeAdapter : "pi";
+    const nativeCompaction = cfg.handoff.strategy === "native" && activeAdapter !== "pi";
+    const sessionLimit = nativeCompaction ? 0 : (cfg.handoff.sessionTokenLimit ?? 0);
     const sessionTokens = sessionLimit > 0 ? this.store.tokensSince(this.store.lastHandoffAt()) : 0;
     const forceHandoff = sessionLimit > 0 && sessionTokens >= sessionLimit;
     if (forceHandoff) entry.sessionTokens = sessionTokens;

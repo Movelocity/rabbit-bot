@@ -82,6 +82,6 @@ test("PUT /v1/context-limit：非档位值 400，且不应用", async () => {
 test("重启时 loadContextLimitSettings 能读回保存值", () => {
   const fresh = loadConfig(overrides);
   const loaded = loadContextLimitSettings(fresh);
-  assert.deepEqual(loaded, { tokenLimit: 200000 });
+  assert.deepEqual(loaded, { tokenLimit: 200000, strategy: "framework" });
   assert.equal(fresh.handoff.contextTokenLimit, 200000);
 });

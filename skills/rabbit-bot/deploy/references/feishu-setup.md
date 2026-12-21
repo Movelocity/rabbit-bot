@@ -42,7 +42,7 @@
 
 ## 6. 交给 Agent 的只有两行
 
-把下面两行写进 `~/.config/rabbit-bot/env`（权限 600），不要贴到聊天或任务文档：
+把下面两行写进 `~/.rabbit-bot/<profile>/credentials/env`（未设 profile 时为 `~/.config/rabbit-bot/env`，权限 600），不要贴到聊天或任务文档：
 
 ```bash
 FEISHU_APP_ID=<app id>
@@ -54,8 +54,8 @@ Agent 检查时只输出 `FEISHU_APP_ID set` / `missing`，不回显值。
 ## 7. Agent 侧继续
 
 1. `config/local.json`：`adapters.feishu.enabled: true`，`adapters.matrix.enabled: false`，保留 `webChat.enabled: true` 作为备用出口。
-2. `npm run build && pm2 restart rabbit-bot`。
-3. `pm2 logs rabbit-bot --lines 120 --nostream`：
+2. `npm run build && pm2 restart rabbit-bot-<profile>`（或 `~/.rabbit-bot/<profile>/bin/rb restart`）。
+3. `pm2 logs rabbit-bot-<profile> --lines 120 --nostream`：
    - 期望看到飞书长连接建立。
    - 不应出现 `缺少环境变量`、`open_id cross app`、`app_id` / `app_secret` 无效。
 4. 请人在飞书私聊里发第一条消息。**池由入站消息建立；没人发消息就不能主动发。**
