@@ -164,7 +164,8 @@ export function createTools(d: ToolDeps) {
     parameters: Type.Object({
       action: Type.String({ description: "send / skip / view / download / recall / list / search / archive / unarchive / help" }),
       pool: Type.Optional(Type.String({ description: "send、recall、search、archive、unarchive 用：池别名，如 p1" })),
-      content: Type.Optional(Type.String({ description: "send 用：一条短消息；表情包写 [emoji:中文id]" })),
+      content: Type.Optional(Type.String({ description: "send 用：一条短消息（配 image 时作为图片说明）；表情包写 [emoji:中文id]" })),
+      image: Type.Optional(Type.String({ description: "send 用：可选，本地图片路径或 图片#id（media/… / inbox/… / shared/…）；支持的平台会直接发原生图片" })),
       reason: Type.Optional(Type.String({ description: "skip 用：一句话，为什么这一轮不用回（会记进日志）" })),
       path: Type.Optional(Type.String({ description: "view 用：图片#id 或 media/… / inbox/… 开头的文件名" })),
       id: Type.Optional(Type.String({ description: "download 用：消息里的附件 id（file_xxx）" })),
@@ -197,11 +198,41 @@ export function createTools(d: ToolDeps) {
           }
 
           case "send": {
-            if (!p.pool || !p.content) return txt("send 要 pool 和 content。", { ok: false });
+            if (!p.pool || (!p.content && !p.image)) return txt("send 要 pool 和 content（或 image）。", { ok: false });
             // 看门狗只放行项目内动作；这一轮不往聊天池发消息
             if (d.currentWake?.()?.reasons?.some((r) => r.startsWith("看门狗"))) {
               return txt("看门狗放行只执行项目内动作，不往聊天池发消息。做完就结束这一轮。", { ok: false, blocked: "watchdog" });
             }
+            if (p.image) {
+              let abs: string;
+              try {
+                abs = resolveImagePath(d.cfg.dataDir, p.image, imageRoots(d.cfg));
+              } catch {
+                try {
+                  abs = resolveSandboxPath(d.cfg, p.image);
+                } catch {
+                  return txt(`没有这张图：${p.image}（可传 media/…、inbox/…、shared/…、files/… 或 图片#id）`, { ok: false });
+                }
+              }
+              if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+                return txt(`没有这张图：${p.image}`, { ok: false });
+              }
+              const r = await d.hub.sendImage(p.pool, abs, { caption: p.content });
+              if (r.held) {
+                return txt(
+                  `先别发，这张图给你压住了：「${r.heldText ?? ""}」\n`
+                  + `因为你说这话的时候他刚好又发来消息：\n${fmtGrouped(d.store, r.newMessages)}\n`
+                  + "先看他新说了什么，再决定还要不要发。",
+                  { ok: false, held: true, newCount: r.newMessages.length },
+                );
+              }
+              if (!r.ok) return txt(`发送图片失败：${r.error}${r.newMessages.length ? `\n新消息：\n${fmtGrouped(d.store, r.newMessages)}` : ""}`, { ok: false });
+              const unconfirmed = r.sentParts.filter((x) => !x.confirmed).length;
+              const head = unconfirmed ? "图片已发送，但暂未确认出现在聊天里" : "图片已发送并确认";
+              const tail = r.newMessages.length ? `\n期间新消息：\n${fmtGrouped(d.store, r.newMessages)}` : "\n期间无新消息";
+              return txt(head + tail, { ok: true, newCount: r.newMessages.length });
+            }
+            if (!p.content) return txt("send 要 pool 和 content（或 image）。", { ok: false });
             // 只有主动开口（plan 到点）才拦：日常对话里「你怎么还不回来」可能是玩笑
             if (d.currentWake?.()?.type === "plan") {
               const why = coerciveHit(p.content);

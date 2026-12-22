@@ -54,11 +54,14 @@ export interface AdapterStatus {
 }
 
 export interface IMAdapter {
+  verifyPair?(room: string, peer: string, bot: string): Promise<boolean>;
   readonly platform: Platform;
   /** 开始接收消息；适配器把平台消息转换成 InboundMessage 交给 sink */
   start(sink: (m: InboundMessage) => void): Promise<void>;
   stop(): Promise<void>;
   sendText(externalChatId: string, text: string): Promise<SendResult>;
+  /** 发送图片（可选；未实现表示该平台不支持直接发图） */
+  sendImage?(externalChatId: string, filePath: string, opts?: { caption?: string; mime?: string }): Promise<SendResult>;
   /** 发送表情包（如飞书 sticker file_key）；不支持的平台可抛错，上层回退为文本 */
   sendSticker?(externalChatId: string, stickerKey: string): Promise<SendResult>;
   /** 发送含平台内置表情的消息（飞书：post + emotion 元素）。未实现时上层把表情退回为 [emoji:id] 文本 */

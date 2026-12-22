@@ -6,6 +6,7 @@ import test from "node:test";
 import { loadConfig } from "../src/config.ts";
 import { Store } from "../src/core/db.ts";
 import { Logger } from "../src/core/logger.ts";
+import { lastContext, turnUsage } from "../src/agent/codex-usage.ts";
 import { CodexEngine } from "../src/agent/codex-engine.ts";
 import { readCodexModelsCache } from "../src/ops/codex.ts";
 import { adapterOfProvider } from "../src/ops/agy.ts";
@@ -36,7 +37,8 @@ if (args.includes("--version")) {
   process.exit(0);
 }
 const argsLog = process.env.FAKE_CODEX_ARGS_LOG;
-if (argsLog) fs.appendFileSync(argsLog, JSON.stringify(args) + "\\n");
+const stdinPrompt = args.at(-1) === "-" ? fs.readFileSync(0, "utf8") : (args.at(-1) ?? "");
+if (argsLog) fs.appendFileSync(argsLog, JSON.stringify({ args, prompt: stdinPrompt }) + "\\n");
 
 const outIdx = args.indexOf("-o");
 const outFile = outIdx >= 0 ? args[outIdx + 1] : "";
@@ -45,13 +47,15 @@ const threadId = isResume ? args[args.indexOf("resume") + 1] : "11111111-2222-33
 
 console.log(JSON.stringify({ type: "thread.started", thread_id: threadId }));
 if (!isResume) {
+  const help = execFileSync("rb-ufa", ["--help", "chat"], { encoding: "utf8" });
+  if (stdinPrompt.includes("other、chat") && (!help.includes("send chat") || help.includes("other schema"))) throw Error("bad tool help");
   execFileSync("rb-ufa", ["chat", JSON.stringify({ action: "send", pool: "p1", content: "hi from codex" })], { stdio: "inherit" });
 }
 const text = isResume ? "resumed reply" : "first reply";
 console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }));
 console.log(JSON.stringify({
   type: "turn.completed",
-  usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 50, reasoning_output_tokens: 10 },
+  usage: isResume ? { input_tokens: 2400, cached_input_tokens: 1600, output_tokens: 80 } : { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 50, reasoning_output_tokens: 10 },
 }));
 if (outFile) fs.writeFileSync(outFile, text, "utf8");
 `,
@@ -136,6 +140,7 @@ test("CodexEngine runs rb-ufa bridge, tracks non-duplicated cached usage, and re
     store,
     log: new Logger(null, true),
     tools: [
+      { name: "other", description: "other schema" } as any,
       {
         name: "chat",
         label: "chat",
@@ -162,30 +167,55 @@ test("CodexEngine runs rb-ufa bridge, tracks non-duplicated cached usage, and re
   });
 
   try {
-    const r1 = await engine.run("hello", { tokensLeft: 100_000, callsLeft: 10 });
+    const img = { mimeType: "image/png", data: Buffer.from("fake-png").toString("base64") };
+    const r1 = await engine.run("hello", { tokensLeft: 100_000, callsLeft: 10 }, [img]);
     assert.equal(r1.assistantText, "first reply");
     assert.equal(sent.length, 1);
     assert.equal(sent[0].content, "hi from codex");
-    // cached_input_tokens=400 is included in input_tokens=1000 => cacheMiss=600, out=50+10=60
+    // cached_input_tokens=400 is included in input_tokens=1000 => cacheMiss=600, reasoning already included in output
     assert.equal(r1.cacheMiss, 600);
     assert.equal(r1.cacheHit, 400);
-    assert.equal(r1.outTokens, 60);
-    assert.equal(r1.rawTokens, 1060);
+    assert.equal(r1.outTokens, 50);
+    assert.equal(r1.rawTokens, 1050);
     assert.equal(usages.length, 1);
     assert.equal(usages[0].cacheMiss, 600);
 
-    const r2 = await engine.run("follow up", { tokensLeft: 100_000, callsLeft: 10 });
+    const r2 = await engine.run("follow up", { tokensLeft: 100_000, callsLeft: 10 }, [img]);
     assert.equal(r2.assistantText, "resumed reply");
+    assert.equal(r2.rawTokens, 1430);
+    assert.equal(r2.cacheHit, 1200);
+    assert.equal(r2.cacheMiss, 200);
+    assert.equal(r2.outTokens, 30);
+    assert.equal(r2.contextTokens, null);
+    assert.equal(usages[1].totalTokens, 1430);
 
-    const lines = fs.readFileSync(argsLog, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]);
+    const lines = fs.readFileSync(argsLog, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { args: string[]; prompt: string });
     assert.equal(lines.length, 2);
-    assert.ok(lines[0].includes("--ignore-user-config"));
-    assert.ok(lines[0].includes("--no-subagents"));
-    assert.ok(lines[0].includes("-C"));
-    assert.ok(lines[0].includes("-m"));
-    assert.ok(lines[1].includes("resume"));
-    assert.ok(lines[1].includes("11111111-2222-3333-4444-555555555555"));
-    assert.ok(!lines[1].includes("-C"));
+    assert.equal(lines[0].args.at(-1), "-");
+    assert.ok(lines[0].args.some((a) => a.startsWith("--image=")));
+    assert.ok(lines[0].args.findIndex((a) => a.startsWith("--image=")) < lines[0].args.length - 1);
+    assert.ok(lines[0].prompt.includes("rb-ufa --help"));
+    assert.ok(!lines[0].prompt.includes("other schema"));
+    assert.ok(lines[0].args.includes("--ignore-user-config"));
+    assert.ok(lines[0].args.includes("--no-subagents"));
+    assert.ok(lines[0].args.includes("-C"));
+    assert.ok(lines[0].args.includes("-m"));
+    assert.equal(lines[1].args.at(-1), "-");
+    assert.ok(lines[1].args.includes("resume"));
+    assert.ok(lines[1].args.includes("11111111-2222-3333-4444-555555555555"));
+    assert.ok(lines[1].args.findIndex((a) => a.startsWith("--image=")) > lines[1].args.indexOf("resume"));
+    assert.ok(!lines[1].args.includes("-C"));
+    assert.ok(lines[1].prompt.startsWith("follow up"));
+    engine.seenPools.add("p1");
+    fs.writeFileSync(path.join(cfg.dataDir, "run", "fresh-session"), "1");
+    engine.prepareSession();
+    assert.equal(engine.seenPools.has("p1"), false);
+    engine.seenPools.add("p1");
+    const fresh = await engine.run("fresh", { tokensLeft: 100_000, callsLeft: 10 });
+    assert.equal(fresh.assistantText, "first reply");
+    assert.equal(fresh.rawTokens, 1050);
+    engine.prepareSession();
+    assert.equal(engine.seenPools.has("p1"), true);
   } finally {
     await engine.dispose();
     store.close();
@@ -239,19 +269,38 @@ test("handoff strategy persists and native skips automatic handoff in CodexEngin
   });
 
   try {
-    // 即使单轮 token (1060) 远超 contextTokenLimit (100) 且 forceHandoff=true，native 也不触发 handoff。
+    // 即使单轮 token (1050) 远超 contextTokenLimit (100) 且 forceHandoff=true，native 也不触发 handoff。
     const r1 = await engine.run("hello", { tokensLeft: 100_000, callsLeft: 10, forceHandoff: true });
     assert.equal(r1.handoffId, undefined);
     const r2 = await engine.run("next", { tokensLeft: 100_000, callsLeft: 10, forceHandoff: true });
     assert.equal(r2.assistantText, "resumed reply");
-    const lines = fs.readFileSync(argsLog, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]);
+    const lines = fs.readFileSync(argsLog, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { args: string[]; prompt: string });
     assert.equal(lines.length, 2, "不应额外发起 handoff 调用");
-    assert.ok(lines[1].includes("resume"));
+    assert.ok(lines[1].args.includes("resume"));
   } finally {
     await engine.dispose();
     store.close();
     if (prevLog === undefined) delete process.env.FAKE_CODEX_ARGS_LOG;
     else process.env.FAKE_CODEX_ARGS_LOG = prevLog;
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Codex context matches the latest call, not the thread total or a stale record", () => {
+  const home = makeTempDir("rb-usage-");
+  try {
+    const dir = path.join(home, "sessions", "2026", "01", "01");
+    fs.mkdirSync(dir, { recursive: true });
+    const started = Date.UTC(2026, 0, 1, 12);
+    const total = { input_tokens: 30000, cached_input_tokens: 18000, output_tokens: 100 };
+    const event = { type: "event_msg", payload: { type: "token_count", info: {
+      total_token_usage: total, last_token_usage: { total_tokens: 10500 },
+    } } };
+    fs.writeFileSync(path.join(dir, "rollout-test-abc.jsonl"), JSON.stringify(event) + "\n");
+    assert.equal(lastContext("abc", started, total, home), 10500);
+    assert.equal(lastContext("abc", started, { ...total, output_tokens: 120 }, home), null);
+    assert.deepEqual(turnUsage(total, { ...total, input_tokens: 40000 }), total);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });

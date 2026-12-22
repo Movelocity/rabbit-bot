@@ -46,7 +46,7 @@ export function isCodexProvider(provider: unknown): boolean {
   return String(provider ?? "").trim().toLowerCase() === CODEX_PROVIDER;
 }
 
-function codexHome(): string {
+export function codexHome(): string {
   const raw = String(process.env.CODEX_HOME ?? "").trim();
   return raw ? path.resolve(expandHome(raw)) : path.join(os.homedir(), ".codex");
 }

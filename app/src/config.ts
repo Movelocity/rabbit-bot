@@ -18,6 +18,8 @@ export interface EmojiTarget {
 }
 
 export interface Config {
+  /** Explicit Matrix pair for the codex profile only. No live delivery mode. */
+  companionShadow?: import("./core/companion/state.ts").Binding;
   timezone: string;
   /**
    * 运行时内容根目录：人设、提示词、话题库都放这儿（默认 ~/.config/rabbit-bot/runtime）。

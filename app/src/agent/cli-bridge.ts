@@ -94,7 +94,8 @@ function parseCliFlags(tool, rest) {
 async function main() {
   const argv = process.argv.slice(2);
   if (!argv.length || argv[0] === "--help" || argv[0] === "-h" || argv[0] === "--list") {
-    const r = await fetch(url + "/tools", { headers: { authorization: "Bearer " + token } });
+    const query = argv[0] === "--help" && argv[1] ? "?name=" + encodeURIComponent(argv[1]) : "";
+    const r = await fetch(url + "/tools" + query, { headers: { authorization: "Bearer " + token } });
     console.log(await r.text());
     process.exit(r.ok ? 0 : 1);
   }
@@ -161,7 +162,9 @@ export class CliBridgeServer {
         }
         const url = new URL(req.url ?? "/", "http://127.0.0.1");
         if (req.method === "GET" && url.pathname === "/tools") {
-          const text = [...inv.tools.values()].map(summarizeToolSchema).join("\n");
+          const name = url.searchParams.get("name");
+          const tools = [...inv.tools.values()].filter(t => !name || t.name === name);
+          const text = tools.map(summarizeToolSchema).join("\n");
           res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
           res.end(text);
           return;

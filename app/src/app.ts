@@ -1,6 +1,9 @@
 /** 组装：Store + Hub + Scheduler + RunQueue + Agent 引擎；处理唤醒。 */
 import path from "node:path";
 import fs from "node:fs";
+import { Companion, bindingFor, type Observation } from "./core/companion/state.ts";
+import { companionTool } from "./core/companion/tool.ts";
+import { CodexEngine } from "./agent/codex-engine.ts";
 import type { Config } from "./config.ts";
 import { didSend, isChatCall } from "./core/tool-call.ts";
 import { Store } from "./core/db.ts";
@@ -186,6 +189,44 @@ export class App {
   readonly queue: RunQueue;
   readonly scheduler: Scheduler;
   readonly engine: AgentEngine;
+  private companion?: Companion;
+  private privateEngine?: CodexEngine;
+  private privateTurn = false;
+  private observations: Observation[] = [];
+  private get turnEngine(): AgentEngine {
+    return this.privateTurn ? this.privateEngine! : this.engine;
+  }
+
+  /** Only expose read operations to the authenticated console. */
+  companionMonitor() {
+    const c = this.companion;
+    if (!c) return undefined;
+    return {
+      snapshot: () => c.snapshot(this.clock.now()),
+      source: (seq: number) => c.read(seq, this.clock.now()),
+    };
+  }
+
+  private shadowBusy = false;
+  private async checkShadow(now: number) {
+    const c = this.companion;
+    if (!c || this.shadowBusy) return;
+    this.shadowBusy = true;
+    try {
+      const verified = c.needsPairCheck(now) && await this.verifiedPair();
+      const reasons = c.shadow(this.clock.now(),this.queue.isBusy(),verified);
+      if (reasons?.length) this.log.info("[companion:shadow] " + reasons.join(","));
+    } catch { this.log.warn("[companion:shadow] 检查失败，稍后重试"); }
+    finally { this.shadowBusy = false; }
+  }
+
+  private async verifiedPair(): Promise<boolean> {
+    const c = this.companion;
+    if (!c || this.store.getPool(c.pool)?.kind !== "private") return false;
+    const {room,peer,bot} = c.binding;
+    return await this.hub.getAdapter("matrix")?.verifyPair?.(room,peer,bot) === true;
+  }
+
   readonly emoji: EmojiTable;
   /** 宿主机命令的审批闸门（host 模式下 terminal 才会用它） */
   readonly approval: ApprovalGate;
@@ -246,6 +287,17 @@ export class App {
     } catch (e) { this.log.warn(`工作记忆初始化失败：${(e as Error).message}`); }
     this.emoji = EmojiTable.load(cfg.emoji.table, cfg.emoji.map);
     this.hub = new Hub(this.store, cfg, this.log, this.emoji);
+    const binding = bindingFor(cfg.companionShadow, cfg.adapters.matrix.userId);
+    if (binding && cfg.adapters.matrix.enabled && o.model.provider === "codex") {
+      const c = this.companion = new Companion(this.store,binding,cfg.timezone);
+      this.hub.privatePool = c.pool;
+      this.hub.allowRead = id => this.privateTurn === (id === c.pool);
+      this.hub.verifyRecipient = async id => {
+        if (id === c.pool) return await this.verifiedPair() && !this.store.unreadCount(id);
+        return !this.privateTurn;
+      };
+      this.log.info("[companion] shadow only，已隔离 Matrix 私聊");
+    }
     this.queue = new RunQueue((w) => this.handleWake(w));
     this.queue.onError = (e) => this.log.error("唤醒处理异常", e);
     this.approval = new ApprovalGate(
@@ -329,6 +381,8 @@ export class App {
         if (updated) this.log.info(`日程 #${s.id}「${s.title}」下一次 ${updated.next_at}（${updated.status}）`);
       },
       onScheduleTick: (now) => {
+        // Simulation has no transport or wake capability. Never forward its return value.
+        if (this.companion) void this.checkShadow(now);
         const res = runProjectHygieneScan(this.store, cfg, { now });
         if (res.ran) {
           this.log.info(`项目定期整理扫描 → ${res.outcome}`);
@@ -360,7 +414,11 @@ export class App {
       ...baseToolDeps,
       profile: "ufa",
       readRoot: runtimeDir(cfg),
-      primaryPool: () => resolvePrimaryPool(this.store, this.activeWake),
+      primaryPool: () => {
+        if (this.privateTurn) return this.companion!.pool;
+        const id = resolvePrimaryPool(this.store, this.activeWake);
+        return id === this.companion?.pool ? null : id;
+      },
     });
     // 后台记忆梳理：独立工具集，只有 memory；上下文由 reviewCtx 提供。
     this.memoryReviewState = loadMemoryReviewState(cfg);
@@ -376,6 +434,18 @@ export class App {
       beforeBridgeToolCall: (toolName, args) => this.guardBridgeToolCall(toolName, args),
       onUsage: (u) => this.store.addUsageEvent({ ...u, source: "llm" }),
     });
+    if (this.companion) {
+      const c = this.companion;
+      const allowed = tools.filter(t => ["chat","task","schedule","approval"].includes(t.name));
+      this.privateEngine = new CodexEngine({
+        cfg, store:this.store, log:this.log, isolated:true, inMemorySessions:true,
+        tools:[...allowed, companionTool(c,()=>this.currentUnread,()=>this.observations,()=>this.clock.now())],
+        systemPrompt:()=>systemPrompt(cfg,this.emoji.commonIds(),this.store,true),
+        model:o.model, codexBin:o.codexBin,
+        beforeBridgeToolCall:(name,args)=>this.guardBridgeToolCall(name,args),
+        onUsage:u=>this.store.addUsageEvent({...u,source:"llm"}),
+      });
+    }
     this.hub.onInboundControl = (saved, pool) => this.handleInboundControl(saved, pool);
     this.watchdog = new AgentWatchdog({
       clock: this.clock, store: this.store, log: this.log,
@@ -386,7 +456,7 @@ export class App {
     });
     this.hub.onSent = (poolId, _text, seq, timing) => {
       const sentSeq = seq ?? this.store.lastSelfMessageRow(poolId)?.seq ?? 0;
-      this.watchdog.onSent(poolId, sentSeq, this.clock.now());
+      if (poolId !== this.companion?.pool) this.watchdog.onSent(poolId, sentSeq, this.clock.now());
       if (timing) this.turnSendTimings.push(timing);
     };
   }
@@ -396,7 +466,7 @@ export class App {
     const active = this.activeWake;
     if (!active) return { aborted: false, wakeType: null };
     this.interruptedWake = true;
-    const aborted = this.engine.abortActive?.(reason) ?? false;
+    const aborted = this.turnEngine.abortActive?.(reason) ?? false;
     if (aborted) this.log.info(`管理台已触发中止当前唤醒（${active.type}，reason=${reason}）`);
     return { aborted, wakeType: active.type };
   }
@@ -414,6 +484,15 @@ export class App {
   private handleInboundControl(saved: StoredMessage, pool: Pool): boolean {
     const cfg = this.o.cfg;
     const groupWakeOff = pool.kind === "group" && (cfg.scheduler.tickMs ?? 0) <= 0;
+    if (this.companion && this.companion.pool === saved.pool_id && !this.companion.owns(saved)) {
+      this.privateEngine?.abortActive("binding-change");
+      this.privateEngine?.resetSession();
+      this.companion.forget();
+    }
+    if (this.companion?.control(saved,this.clock.now())) {
+      this.privateEngine?.abortActive("privacy-reset");
+      this.privateEngine?.resetSession();
+    }
     const stopEnabled = cfg.scheduler.stopCommand !== false;
     const isStop = stopEnabled
       && saved.media_type === "text"
@@ -424,9 +503,9 @@ export class App {
       const hadDebounce = this.scheduler.cancelDebounce(saved.pool_id);
       const hadQueued = this.queue.removePool(saved.pool_id);
       let abortedActive = false;
-      if (this.activeWake) {
+      if (this.activeWake && (!this.hub.allowRead || this.hub.allowRead(saved.pool_id))) {
         this.interruptedWake = true;
-        abortedActive = this.engine.abortActive?.("user-interrupt") ?? false;
+        abortedActive = this.turnEngine.abortActive?.("user-interrupt") ?? false;
       }
       this.store.advanceCursor(saved.pool_id, saved.seq);
       const reply = abortedActive
@@ -443,7 +522,7 @@ export class App {
 
     const urgent = !groupWakeOff && saved.media_type !== "reaction" && (pool.kind === "private" || saved.is_mention_me);
     const steerOn = (cfg.scheduler.onRunningMessage ?? "steer") === "steer";
-    if (urgent && steerOn && this.activeWake && !this.interruptedWake && this.engine.supportsSteer && this.engine.steer) {
+    if (urgent && steerOn && (!this.hub.allowRead || this.hub.allowRead(saved.pool_id)) && this.activeWake && !this.interruptedWake && this.engine.supportsSteer && this.engine.steer) {
       const reason = pool.kind === "private" ? "私聊新消息" : "群聊被@";
       void this.trySteerInbound(saved, pool, reason).catch((e) => {
         this.log.warn(`steer-in 异常，回退普通调度：${(e as Error).message}`);
@@ -503,6 +582,25 @@ export class App {
 
   /** AgyEngine 工具桥接预检：有副作用的写入/建单前先看有没有新到达的用户消息，防止基于旧前提做错事。 */
   private guardBridgeToolCall(toolName: string, args: unknown): { block: boolean; message: string } | null {
+    const input = (args ?? {}) as Record<string, unknown>;
+    if (this.privateTurn && toolName === "schedule" && String(input.action).trim().toLowerCase() === "create"
+        && !this.currentUnread.some(m=>/提醒|定时|日程|闹钟/.test(m.text)))
+      return {block:true,message:"随口分享和跟进不创建日程。"};
+    if (this.companion && toolName === "chat") {
+      const a = input;
+      const action = String(a?.action ?? "send").trim().toLowerCase();
+      if (!this.privateTurn && (action === "download" || action === "view")) {
+        const id = String(action === "download" ? a.id : a.path).replace(/^图片#/, "");
+        const file = this.store.findAttachment(id);
+        if (!file || file.message.pool_id === this.companion.pool)
+          return {block:true,message:"只允许访问当前可见的附件编号。"};
+      }
+      const ref = a?.pool || (this.privateTurn ? this.companion.pool : resolvePrimaryPool(this.store,this.activeWake));
+      const id = ref && typeof ref === "string" ? this.store.resolvePool(ref)?.pool_id : null;
+      if ((this.privateTurn && (!["send","skip","help","recall"].includes(action) || a?.image))
+          || (["search","recall","send",""].includes(action) && (!id || !this.hub.allowRead?.(id))))
+        return {block:true,message:"私聊隔离：只允许本会话操作。旧话题用 companion read。"};
+    }
     if ((this.o.cfg.scheduler.onRunningMessage ?? "steer") !== "steer") return null;
     if (this.interruptedWake) {
       return { block: true, message: "本轮已被用户中止，请停止后续操作。" };
@@ -522,6 +620,7 @@ export class App {
     // 先快照未记录的游标，再取未读（若本轮最终中止/失败可完整回滚）
     const groupOff = (this.o.cfg.scheduler?.tickMs ?? 0) <= 0;
     for (const pid of this.store.poolsWithUnread()) {
+      if (this.hub.allowRead && !this.hub.allowRead(pid)) continue;
       const p = this.store.getPool(pid);
       if (!p || p.kind === "task" || p.kind === "schedule") continue;
       if (groupOff && p.kind === "group") continue;
@@ -587,6 +686,8 @@ export class App {
       model: resolved.model.id,
       choices: current.choices,
     });
+    if (this.companion && resolved.model.provider !== "codex") throw new Error("请先解除 codex 私聊绑定再切换提供商");
+    this.privateEngine?.switchModel(resolved.model,resolved.modelRuntime);
     this.engine.switchModel(resolved.model, resolved.modelRuntime);
     this.o.model = resolved.model;
     this.o.modelRuntime = resolved.modelRuntime;
@@ -611,6 +712,7 @@ export class App {
     // 飞书侧留下没断干净的旧连接就会抢事件（表现是消息/表情时有时无、来得很晚）。
     await this.hub.stopAdapters();
     await this.queue.idle();
+    await this.privateEngine?.dispose();
     await this.engine.dispose();
     setTaskEventNotifier(this.store, null);
     this.store.close();
@@ -928,7 +1030,7 @@ export class App {
     if (tokensLeft < 3000 || callsLeft < 1) return;
 
     const poolId = this.pickReviewPool(unread);
-    if (!poolId) return;
+    if (!poolId || poolId === this.companion?.pool) return;
 
     this.reviewBusy = true;
     this.memoryReviewState = { ...this.memoryReviewState, turns: 0, lastReviewAt: now, lastOutcome: "running" };
@@ -1294,6 +1396,7 @@ export class App {
     const usage = this.store.getUsage(day);
     let res: RunResult;
     try {
+      this.engine.prepareSession?.();
       res = await this.engine.run(lines.join("\n"), {
         tokensLeft: tokensLeftOf(cfg, usage.tokens),
         callsLeft: callsLeftOf(cfg, usage.llm_calls),
@@ -1345,6 +1448,15 @@ export class App {
 
   /** 唤醒处理：纯代码决定要不要调用 LLM；真正需要时才调用 pi。 */
   async handleWake(w: Wake): Promise<void> {
+    const c = this.companion;
+    if (c && w.pools.has(c.pool)) {
+      const rest = [...w.pools].filter(p=>p!==c.pool);
+      if (rest.length) this.queue.enqueue({...w,pools:new Set(rest)});
+      w = {...w,pools:new Set([c.pool]),reasons:["专属私聊"]};
+      this.privateTurn = !!this.privateEngine;
+      if (!this.privateTurn) return;
+    }
+    this.observations = [];
     this.activeWake = w;
     this.currentUnread = [];
     this.silenceReason = null;
@@ -1354,13 +1466,24 @@ export class App {
     this.steeredThisTurn = [];
     this.interruptedWake = false;
     try {
+      if (this.privateTurn && c) {
+        const incoming = this.store.unread(c.pool);
+        if (!incoming.length) return;
+        if (!await this.verifiedPair() || !this.store.unread(c.pool,this.o.cfg.context.maxUnreadPerPool).every(m=>c.owns(m))) {
+          this.privateEngine?.resetSession();
+          this.log.warn("[companion] 无法核实双人房间，保留未读");
+          return;
+        }
+      }
       await this.handleWakeInner(w);
     } catch (e) {
       // 真崩了（模板缺变量、适配器炸了、意料之外的 throw）：用户那边只看到「她不回我」
-      this.engine.restorePendingHandoff();
+      this.turnEngine.restorePendingHandoff();
       this.log.error(`唤醒异常：${(e as Error).stack ?? e}`);
       await this.notifySys("crash", this.errorText((e as Error).message)).catch(() => {});
     } finally {
+      this.privateTurn = false;
+      this.observations = [];
       this.activeWake = null;
       this.currentUnread = [];
       this.turnCursorsBefore = new Map();
@@ -1379,6 +1502,11 @@ export class App {
       plans: w.planFires.map((f) => f.planId),
     };
     const finish = (outcome: string, extra: Record<string, unknown> = {}) => {
+      if (this.privateTurn) {
+        delete entry.read;
+        extra = {llmCalls:extra.llmCalls,tokens:extra.tokens,cost:extra.cost,timings:extra.timings};
+        delete entry.silent;
+      }
       Object.assign(entry, { outcome, ms: this.clock.now() - t0 }, extra);
       this.store.addWakeLog(entry);
       this.log.wake(entry);
@@ -1424,7 +1552,7 @@ export class App {
     }
 
     // 读池：所有有未读的池（不只是触发的池），一次唤醒合并处理
-    const cursorsBefore = new Map(this.store.poolsWithUnread().map((p) => [p, this.store.getCursor(p)]));
+    const cursorsBefore = new Map(this.store.poolsWithUnread().filter(id=>!this.hub.allowRead || this.hub.allowRead(id)).map((p) => [p, this.store.getCursor(p)]));
     this.turnCursorsBefore = cursorsBefore;
     const taken = this.hub.takeUnread();
     // 正在退避的池先别读：游标退回去，等重试定时器到点再处理，tick 现在来只会空跑
@@ -1440,25 +1568,29 @@ export class App {
     this.currentUnread = unread;
     if (!unread.length) return finish(cooling.size ? "skipped:error-backoff" : "skipped:nothing-new");
 
+    this.turnEngine.prepareSession?.();
     const involved = new Set<string>(unread.map((m) => m.pool_id));
     const context = new Map<string, StoredMessage[]>();
     for (const pid of involved) {
       const pool = this.store.getPool(pid);
       // 日程池是所有定时事件共用的常驻流水池，历史已读日程（尤其是一次性旧任务）不补近期上下文，防污染
       if (!pool || pool.kind === "schedule") continue;
-      if (!this.engine.seenPools.has(pid)) {
+      if (!this.turnEngine.seenPools.has(pid)) {
         const firstUnread = unread.find((m) => m.pool_id === pid)?.seq ?? Number.MAX_SAFE_INTEGER;
-        context.set(pid, this.store.recentMessages(pid, cfg.context.recentContextMessages, firstUnread - 1));
+        const recent = this.store.recentMessages(pid, cfg.context.recentContextMessages, firstUnread - 1);
+        const floor = this.privateTurn ? this.companion!.state().floor : 0;
+        context.set(pid, this.privateTurn ? recent.filter(m=>m.seq>floor && (m.from_self || this.companion!.owns(m))) : recent);
       }
     }
     // 记忆和别名都不主动注入：她需要时用 memory search / trace 自己查，避免每轮灌一屏陈旧内容。
-    const handoff = this.engine.takePendingHandoff();
+    const handoff = this.turnEngine.takePendingHandoff();
     entry.handoffIncluded = !!handoff;
     // 话题库已经搬进沙盒（/work/topics），她自己去读，这里不再查库。
-    const prompt = wakePrompt(this.store, {
-      wake: w, now: t0, unread, context, handoff, topics: [], mainPool: mainPoolId(cfg),
+    let prompt = wakePrompt(this.store, {
+      wake: w, now: t0, unread, context, handoff, topics: [], mainPool: this.privateTurn ? null : mainPoolId(cfg), privateTurn:this.privateTurn,
     });
-    for (const pid of involved) this.engine.seenPools.add(pid);
+    if (this.privateTurn) prompt += "\n" + this.companion!.context(t0,unread);
+    for (const pid of involved) this.turnEngine.seenPools.add(pid);
     entry.read = unread.map((m) => ({
       pool: m.pool_id,
       seq: m.seq,
@@ -1490,7 +1622,7 @@ export class App {
       : basePrompt;
     // 这个 session 已经聊掉多少 token：到顶就换个新会话接着聊，
     // 不然上下文越滚越大，每轮都按最贵的那档重发一遍。
-    const activeAdapter = "activeAdapter" in this.engine ? (this.engine as { activeAdapter?: string }).activeAdapter : "pi";
+    const activeAdapter = this.privateTurn ? "codex" : "activeAdapter" in this.turnEngine ? (this.turnEngine as { activeAdapter?: string }).activeAdapter : "pi";
     const nativeCompaction = cfg.handoff.strategy === "native" && activeAdapter !== "pi";
     const sessionLimit = nativeCompaction ? 0 : (cfg.handoff.sessionTokenLimit ?? 0);
     const sessionTokens = sessionLimit > 0 ? this.store.tokensSince(this.store.lastHandoffAt()) : 0;
@@ -1500,7 +1632,7 @@ export class App {
     const prepareMs = Math.max(0, this.clock.now() - t0);
     let res: RunResult;
     try {
-      res = await this.engine.run(fullPrompt, {
+      res = await this.turnEngine.run(fullPrompt, {
         tokensLeft: tokensLeftOf(cfg, usage.tokens),
         callsLeft: callsLeftOf(cfg, usage.llm_calls),
         forceHandoff,
@@ -1509,7 +1641,7 @@ export class App {
       // engine 连会话都没建起来（模型凭据/配置坏了）：消息不能算读过，交接也要还回去
       const msg = (e as Error).message;
       for (const [p, seq] of cursorsBefore) this.store.setCursor(p, seq);
-      this.engine.restorePendingHandoff();
+      this.turnEngine.restorePendingHandoff();
       await this.notifySys("error", this.errorText(msg), involved);
       return finish("error", { error: msg, llmCalls: 0, tokens: 0 });
     }
@@ -1594,7 +1726,15 @@ export class App {
       }
     }
     // 后台只做记忆梳理；技能和业务关系不在这里触发
-    if (!rolledBack) {
+    if (this.privateTurn) {
+      if (!rolledBack && !res.error && !res.aborted) {
+        this.companion!.settle(allUnread,this.observations,this.clock.now());
+        if (this.observations.some(o=>o.cue==="drop")) {
+          this.companion!.forget();
+          this.privateEngine?.resetSession();
+        }
+      }
+    } else if (!rolledBack) {
       this.noteInboundMessages(allUnread);
       void this.maybeMemoryReview(allUnread).catch((e) => this.log.warn(`记忆梳理异常：${(e as Error).message}`));
     }

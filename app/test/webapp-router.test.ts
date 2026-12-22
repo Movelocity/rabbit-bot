@@ -99,3 +99,10 @@ test("formatRoute 与 sameRoute 往返一致", () => {
     assert.ok(sameRoute(parseRoute(formatRoute(r)), r));
   }
 });
+
+test("companion 设置页支持直接访问和刷新", () => {
+  const url = "?tab=settings&view=companion";
+  const route = parseRoute(url);
+  assert.deepEqual(route, {tab:"settings",view:"companion"});
+  assert.equal(formatRoute(route),url);
+});

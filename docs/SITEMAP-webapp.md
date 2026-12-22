@@ -23,7 +23,7 @@
 | 会话 | `chat` | — | — | 多 IM 聊天池与网页直聊 |
 | 工作台 | `work` | `tasks` 全部任务 · `outputs` 产出文件 · `issues` 问题记录（`shared/issues/`） · `project` 单个项目（侧栏项目区平铺，按更新时间排序） | SideNav | `task=<id>` 任务详情；`slug=` 项目；`path=` 产出/记录文件 |
 | 观测 | `obs` | `usage` 用量看板（默认） · `logs` 模型日志 | Segmented | — |
-| 设置 | `settings` | 大脑与记忆：`models` 引擎与模型路由（默认） · `memories` 长期记忆 · `graph` 业务图谱 · `skills` 技能 · `work-memory` 工作记忆；接入与安全：`bots` 机器人管理 · `schedules` 调度与日程 · `settings` 调度开关 · `approvals` 审批兜底 · `reads` 读取白名单 · `executors` 本地编程工具 · `persona` 提示词 · `users` 用户别名 · `task-stats` 任务统计 | SideNav（分组） | `bot=<platform>` 机器人详情；`id=<approvalId>` 选中审批 |
+| 设置 | `settings` | 大脑与记忆：`models` 引擎与模型路由（默认） · `memories` 长期记忆 · `graph` 业务图谱 · `skills` 技能 · `work-memory` 工作记忆 · `companion` Astra 陪伴（仅启用 companion 的 profile 可见，只读查看情绪、牵挂和 Shadow 决策）；接入与安全：`bots` 机器人管理 · `schedules` 调度与日程 · `settings` 调度开关 · `approvals` 审批兜底 · `reads` 读取白名单 · `executors` 本地编程工具 · `persona` 提示词 · `users` 用户别名 · `task-stats` 任务统计 | SideNav（分组） | `bot=<platform>` 机器人详情；`id=<approvalId>` 选中审批 |
 
 > 引擎与模型切换统一放在「设置 → 引擎与模型路由」；概览右侧提供「切换模型」深链。顶栏不常驻快切入口。
 > 顶栏主导航居中；右上角常驻当前 Profile 切换器（可跳转到其他已启动 profile 的管理台端口，或弹窗新建 profile，不新增页面或路由层级）。
@@ -40,6 +40,7 @@
 /?tab=obs&view=usage
 /?tab=obs&view=logs
 /?tab=settings&view=models
+/?tab=settings&view=companion
 /?tab=settings&view=approvals&id=7
 /?tab=settings&view=reads
 /?tab=settings&view=bots&bot=feishu

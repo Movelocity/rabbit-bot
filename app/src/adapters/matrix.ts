@@ -38,6 +38,15 @@ interface MatrixEvent {
   unsigned?: { redacted_because?: unknown };
 }
 
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".bmp": "image/bmp",
+};
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class MatrixAdapter implements IMAdapter {
@@ -98,6 +107,57 @@ export class MatrixAdapter implements IMAdapter {
     return { msgId: r.event_id as string };
   }
 
+  async sendImage(roomId: string, filePath: string, opts?: { caption?: string; mime?: string }): Promise<SendResult> {
+    const buf = fs.readFileSync(filePath);
+    if (!buf.length) throw new Error(`图片文件为空：${filePath}`);
+    const filename = path.basename(filePath);
+    const ext = path.extname(filename).toLowerCase();
+    const mimetype = opts?.mime?.trim() || IMAGE_MIME_BY_EXT[ext] || "application/octet-stream";
+    const mxc = await this.uploadMedia(buf, mimetype, filename);
+    const caption = opts?.caption?.trim();
+    const txn = `${Date.now().toString(36)}-${++this.txn}`;
+    const content: Record<string, unknown> = {
+      msgtype: "m.image",
+      body: caption || filename,
+      ...(caption ? { filename } : {}),
+      url: mxc,
+      info: {
+        mimetype,
+        size: buf.length,
+      },
+    };
+    const r = await this.request("PUT", `/rooms/${encodeURIComponent(roomId)}/send/m.room.message/${txn}`, content);
+    if (!r?.event_id) throw new Error(`Matrix 发送图片失败：${JSON.stringify(r).slice(0, 200)}`);
+    return { msgId: r.event_id as string };
+  }
+
+  private async uploadMedia(buf: Buffer, mimetype: string, filename: string): Promise<string> {
+    const url = `${this.opts.homeserver}/_matrix/media/v3/upload?filename=${encodeURIComponent(filename)}`;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 60_000);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": mimetype,
+          Authorization: `Bearer ${this.opts.accessToken}`,
+        },
+        body: new Uint8Array(buf),
+        signal: ac.signal,
+      });
+      const text = await res.text();
+      const json = text ? JSON.parse(text) : {};
+      if (!res.ok) throw new Error(`Matrix 上传图片失败：${res.status} ${json?.errcode ?? ""} ${json?.error ?? text.slice(0, 120)}`);
+      const uri = json?.content_uri;
+      if (typeof uri !== "string" || !uri.startsWith("mxc://")) {
+        throw new Error(`Matrix 上传图片未返回 content_uri：${text.slice(0, 120)}`);
+      }
+      return uri;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** 我们自己的消息也会从 sync 回来，这一步等于「已经在聊天里了」 */
   async confirm(): Promise<boolean> {
     return true;
@@ -155,6 +215,15 @@ export class MatrixAdapter implements IMAdapter {
    * 判私聊 + 取房间名：都是「问一次、缓存住」的东西。
    * 判错私聊的后果是实打实的——群聊要 @ 才唤醒，她就不会理人，看起来像没接上。
    */
+  async verifyPair(room: string, peer: string, bot: string): Promise<boolean> {
+    if (bot !== this.opts.userId || bot === peer) return false;
+    try {
+      const data = await this.request("GET", `/rooms/${encodeURIComponent(room)}/joined_members`, null, 5000);
+      const ids = Object.keys(data?.joined ?? {});
+      return ids.length === 2 && ids.includes(bot) && ids.includes(peer);
+    } catch { return false; }
+  }
+
   private async askRoomMeta(roomId: string, room: any) {
     this.metaAsked.add(roomId);
     try {

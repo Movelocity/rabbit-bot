@@ -14,7 +14,7 @@ import { knowledgeIndexLine } from "../ops/knowledge.ts";
 import { memoryIndexLine } from "../ops/memories.ts";
 import { recallBlock } from "./recall.ts";
 
-export function systemPrompt(cfg: Config, emojis: string[], store?: Store): string {
+export function systemPrompt(cfg: Config, emojis: string[], store?: Store, privateTurn = false): string {
   // 「[当前状态]」那一段借的是破甲提示词的形式：配置项比祈使句管用。
   // 模型把 key=value 当状态，把「你不要…」当建议——同一个要求，写成参数执行率明显更高。
   // 文案本身在 config/prompt/system.md，改它不用动这里。
@@ -36,6 +36,7 @@ export function systemPrompt(cfg: Config, emojis: string[], store?: Store): stri
     runtime_host: runtimeDir(cfg),
     shared_host: sharedDir(cfg),
   });
+  if (privateTurn) return base + "\n已核实的主人私聊。私人内容不归档、不交接，只有明确委托可导出必要任务信息。";
   return `${base}\n\n${workingMemoryBlock(cfg)}`;
 }
 
@@ -121,6 +122,7 @@ export function fmtGrouped(store: Store, msgs: StoredMessage[]): string {
 }
 
 export interface WakePromptInput {
+  privateTurn?: boolean;
   wake: Wake;
   now: number;
   unread: StoredMessage[];
@@ -147,7 +149,7 @@ export function wakePrompt(store: Store, x: WakePromptInput): string {
   // 只对真人聊天池注入；任务池和日程池没有长期记忆，注入了只会添噪。
   const memMsg = [...x.unread].reverse().find((m) => !m.from_self && m.user_id);
   const memPool = memMsg ? store.getPool(memMsg.pool_id) : undefined;
-  if (memMsg?.user_id && memPool && !["task", "schedule"].includes(memPool.kind)) {
+  if (!x.privateTurn && memMsg?.user_id && memPool && !["task", "schedule"].includes(memPool.kind)) {
     const line = memoryIndexLine(store, { user: memMsg.user_id, pool: memPool, limit: 5 });
     if (line) blocks.push(line);
   }
@@ -156,7 +158,7 @@ export function wakePrompt(store: Store, x: WakePromptInput): string {
   // 按提及注入：真人在说事时，把命中的知识摘要/地图对象端出来；没命中就零增长。
   const humanMsg = x.unread.find((m) => !m.from_self && String(m.text ?? "").trim()
     && !["task", "schedule"].includes(store.getPool(m.pool_id)?.kind ?? ""));
-  if (humanMsg) {
+  if (!x.privateTurn && humanMsg) {
     const recall = recallBlock(store, x.unread);
     if (recall) blocks.push(recall);
   }

@@ -27,7 +27,7 @@ export interface SendOutcome {
   held?: boolean;
   /** held 时被压住的那句（原样） */
   heldText?: string;
-  sentParts: { kind: "text" | "sticker"; content: string; msgId: string; confirmed: boolean }[];
+  sentParts: { kind: "text" | "sticker" | "image"; content: string; msgId: string; confirmed: boolean }[];
   newMessages: StoredMessage[];
 }
 
@@ -59,6 +59,9 @@ function recallHead(text: string): string {
 }
 
 export class Hub {
+  privatePool?: string;
+  allowRead?: (pool: string) => boolean;
+  verifyRecipient?: (pool: string) => Promise<boolean>;
   private adapters = new Map<string, IMAdapter>();
   private inbound = new Map<string, HubInboundStats>();
   /** 投递节奏的基准：上一条发出的时刻和可见字数（见 core/pacing.ts） */
@@ -166,7 +169,7 @@ export class Hub {
           ? "群聊被@：立刻看"
           : "群聊：等 tick";
     const who = this.store.userDisplayName(saved.platform, saved.sender_id) || saved.sender_name;
-    this.log.info(`入池 ${saved.pool_id} #${saved.seq} ${who}: ${saved.text.slice(0, 60)}〔${where}〕`);
+    if (this.privatePool !== saved.pool_id) this.log.info(`入池 ${saved.pool_id} #${saved.seq} ${who}: ${saved.text.slice(0, 60)}〔${where}〕`);
     if (this.onInboundControl?.(saved, pool)) return saved;
     this.scheduler?.onMessage(
       saved.pool_id,
@@ -228,6 +231,9 @@ export class Hub {
       .filter((id) => !(poolIds === undefined && groupOff && this.store.getPool(id)?.kind === "group"));
     const out: StoredMessage[] = [];
     for (const id of ids) {
+      if (this.allowRead && !this.allowRead(id)) continue;
+      // Private messages arriving during tool execution must keep their cursor until a verified wake.
+      if (opts.excludeTask && id === this.privatePool) continue;
       // 任务池事件只是进度，不是「他又说话了」：send 时不拿它打断正常对话
       if (opts.excludeTask && this.store.getPool(id)?.kind === "task") continue;
       const msgs = this.store.unread(id, this.cfg.context.maxUnreadPerPool);
@@ -250,8 +256,8 @@ export class Hub {
 
   /** 取出还没给模型看过的图片消息（取完清空） */
   takePendingMedia(): StoredMessage[] {
-    const out = this.pendingMedia;
-    this.pendingMedia = [];
+    const out = this.pendingMedia.filter(m => !this.allowRead || this.allowRead(m.pool_id));
+    this.pendingMedia = this.pendingMedia.filter(m => !out.includes(m));
     return out;
   }
 
@@ -362,9 +368,13 @@ export class Hub {
       }
     }
 
+    if (this.verifyRecipient && !await this.verifyRecipient(pool.pool_id))
+      return {ok:false,error:"当前私聊绑定无效",sentParts:[],newMessages:[]};
     // 出站审核：这里只把预览发到审批聊天，目标聊天一个字都还没收到。
     // 主人贴 OK 后 gate 会再调一次 send({ reviewed: true }) 真正发送。
     if (!opts.internal && !opts.reviewed && this.review?.shouldReview(pool.pool_id)) {
+      if (pool.pool_id === this.privatePool)
+        return {ok:false,error:"私聊内容不转入审核房",sentParts:[],newMessages:[]};
       const r = await this.review.propose({
         platform: pool.platform,
         chatId: pool.external_id,
@@ -446,5 +456,94 @@ export class Hub {
     // reviewed 是审核通过后的补发，此刻没有一轮 agent 在等返回值；吃掉未读会让新消息
     // 既没进下一轮 prompt、也不再触发唤醒。留着，交给调度器下一次唤醒去读。
     return { ok: true, sentParts: parts, newMessages: opts.internal || opts.reviewed || opts.direct ? [] : this.takeUnread(undefined, { excludeTask: true }) };
+  }
+
+  /** sendImage(pool, filePath, opts)：发送原生图片（目前 Matrix 等支持的平台走 m.image） */
+  async sendImage(
+    poolRef: string,
+    filePath: string,
+    opts: { caption?: string; mime?: string; internal?: boolean; direct?: boolean } = {},
+  ): Promise<SendOutcome> {
+    const sendStartedAt = Date.now();
+    let pacingMs = 0;
+    const pool = this.store.resolvePool(poolRef);
+    if (!pool) return { ok: false, error: `未知的池 ${poolRef}`, sentParts: [], newMessages: [] };
+    const adapter = this.adapters.get(pool.platform);
+    if (!adapter) return { ok: false, error: `平台 ${pool.platform} 没有可用的适配器`, sentParts: [], newMessages: [] };
+    if (this.verifyRecipient && !await this.verifyRecipient(pool.pool_id))
+      return {ok:false,error:"当前私聊绑定无效",sentParts:[],newMessages:[]};
+    if (!adapter.sendImage) {
+      return { ok: false, error: `平台 ${pool.platform} 暂不支持直接发图片`, sentParts: [], newMessages: [] };
+    }
+    const caption = opts.caption?.trim() || undefined;
+    const label = caption ? `[图片：${caption}]` : `[图片：${path.basename(filePath)}]`;
+
+    if (!opts.internal && !opts.direct && this.cfg.send.pacing?.enabled) {
+      const wait = waitBefore(this.lastSendLen, this.lastSendAt, Date.now());
+      if (wait > 0) {
+        pacingMs = wait;
+        await sleep(wait);
+      }
+    }
+
+    if (!opts.internal && !opts.direct) {
+      const fresh = this.takeUnread(undefined, { excludeTask: true });
+      if (fresh.length) {
+        return { ok: false, held: true, heldText: label, error: "发之前来了新消息", sentParts: [], newMessages: fresh };
+      }
+    }
+
+    let msgId: string;
+    try {
+      const r = await adapter.sendImage(pool.external_id, filePath, { caption, mime: opts.mime });
+      msgId = r.msgId;
+    } catch (e) {
+      this.log.error(`发送图片失败 ${pool.pool_id}`, e);
+      return {
+        ok: false,
+        error: (e as Error).message,
+        sentParts: [],
+        newMessages: opts.internal || opts.direct ? [] : this.takeUnread(undefined, { excludeTask: true }),
+      };
+    }
+
+    if (!opts.internal) {
+      this.lastSendAt = Date.now();
+      this.lastSendLen = visibleLen(label);
+    }
+
+    const confirmWaitMs = Math.max(0, this.cfg.send.confirmWaitMs);
+    if (confirmWaitMs > 0) await sleep(confirmWaitMs);
+    const confirmed = adapter.confirm && (this.cfg.send.confirmViaApi || adapter.platform === "mock")
+      ? await adapter.confirm(msgId)
+      : true;
+    const saved = this.store.insertMessage({
+      platform: pool.platform,
+      external_chat_id: pool.external_id,
+      pool_kind: pool.kind,
+      msg_id: msgId,
+      sender_id: "self",
+      sender_name: this.cfg.agent.name,
+      ts: Date.now(),
+      text: label,
+      reply_to: null,
+      mentions: [],
+      is_mention_me: false,
+      media_type: "image",
+      from_self: true,
+      internal: opts.internal === true,
+    });
+    this.scheduler?.markActive();
+    this.onSent?.(pool.pool_id, label, saved?.seq || undefined, {
+      startedAt: sendStartedAt,
+      finishedAt: Date.now(),
+      pacingMs,
+      confirmWaitMs,
+    });
+    return {
+      ok: true,
+      sentParts: [{ kind: "image", content: label, msgId, confirmed }],
+      newMessages: opts.internal || opts.direct ? [] : this.takeUnread(undefined, { excludeTask: true }),
+    };
   }
 }

@@ -146,6 +146,7 @@ async function main() {
       cfg, store: app.store, log, token,
       hub: app.hub,
       scheduler: app.scheduler,
+      companion: app.companionMonitor(),
       enqueueSchedule: () => {
         app.queue.enqueue(makeWake("schedule", [ensureSchedulePool(app.store)], "项目整理手动触发"));
       },

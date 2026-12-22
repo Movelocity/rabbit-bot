@@ -7,6 +7,7 @@
  * - 按 `thread_id` 续接会话（`codex exec resume <thread_id>`），达到上下文阈值时自动交接换新会话，
  *   并写入 `data/sessions/codex-<id>.jsonl` 供管理台日志与用量统计读取。
  */
+import { lastContext, turnUsage, type CodexUsage } from "./codex-usage.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,12 +26,12 @@ import {
   ensureRbUfaShims,
   extOfMime,
   previewText,
-  summarizeToolSchema,
 } from "./cli-bridge.ts";
 import type { AgentEngine, ImagePart, RunLimits, RunResult } from "./engine.ts";
 import { handoffPrompt } from "./prompt.ts";
 
 export interface CodexEngineDeps {
+  isolated?: boolean;
   cfg: Config;
   store: Store;
   log: Logger;
@@ -54,21 +55,12 @@ function buildCodexBridgeGuide(tools: ToolDefinition[], includeSystem?: string):
     lines.push(includeSystem.trim(), "");
   }
   lines.push(
-    "## Codex UFA 运行桥接规程（硬性边界）",
-    "",
-    "你正通过 Codex CLI 无头模式担任 `rabbit-bot` 的内置 UFA（前脑），当前工作目录即运行时根目录（对应提示词中的 `/work`）。",
-    "",
-    "1. **工具调用方式**：凡提示词中提到的 `chat`、`task`、`memory`、`working_memory`、`knowledge`、`map`、`skills`、`schedule`、`approval`、`pm`、`read_file`、`edit_file`、`upload` 等 UFA 工具，一律通过 shell 执行本轮已注入 PATH 的 `rb-ufa` 命令调用：",
-    "   - 语法：`rb-ufa <工具名> '<JSON参数>'`（请用单引号包裹 JSON，避免 shell 变量展开）",
-    "   - 发消息示例：`rb-ufa chat '{\"action\":\"send\",\"pool\":\"p1\",\"content\":\"收到，我马上安排。\"}'`",
-    "   - 本轮不回示例：`rb-ufa chat '{\"action\":\"skip\",\"reason\":\"群聊未点名且无需插话\"}'`",
-    "   - 建任务示例：`rb-ufa task '{\"action\":\"create\",\"name\":\"#修复构建\",\"goal\":\"...\",\"deliverable\":\"...\",\"constraints\":\"...\",\"acceptance\":\"...\",\"work_dir\":\"/abs/path\",\"objects\":[\"project:xxx\"]}'`",
-    "2. **唯一出站通道**：只有调用 `rb-ufa chat '{\"action\":\"send\",...}'` 的内容才会被飞书/网页端用户看到；你直接输出的普通回复仅写入后台日志。决定不回复时必须调 `rb-ufa chat '{\"action\":\"skip\",\"reason\":\"...\"}'`。",
-    "3. **严禁越界自查或开子代理**：不要翻业务源码、查线上库或改业务代码；重活一律通过 `rb-ufa task` 建单交给 WA 执行。",
-    "4. **当前轮未读已由调度器注入**：不要运行 `npm --prefix app run ufa -- chat unread` 或 `chat ack`，直接处理下方唤醒消息中的未读内容即可；本地 `prompt/scene-*.md`、`skills/*/SKILL.md`、`memory.md`、`shared/` 位于当前目录，可直接读取或用 `rb-ufa read_file` 读取。",
-    "",
-    "### 当前可用 `rb-ufa` 工具清单",
-    ...tools.map(summarizeToolSchema),
+    "## Rabbit 工具",
+    "当前目录对应 /work。通过 shell 执行 rb-ufa <工具名> '<JSON参数>'，参数按需查 rb-ufa --help <工具名>。",
+    "可用工具：" + tools.map(t => t.name).join("、"),
+    '唯一出站通道是 rb-ufa chat \'{"action":"send","pool":"p1","content":"收到"}\'（替换实际池和内容）。普通输出只记日志。',
+    '不回复时执行 rb-ufa chat \'{"action":"skip","reason":"原因"}\'。未读已注入，勿再次 unread 或 ack。',
+    "禁止开子代理、检查业务源码、查询线上库或修改业务代码。重活通过 rb-ufa task 交给 WA。",
   );
   return lines.join("\n");
 }
@@ -83,6 +75,7 @@ function normalizeEffort(raw?: string): string | null {
 export class CodexEngine implements AgentEngine {
   readonly seenPools = new Set<string>();
   readonly supportsSteer = false;
+  private usageBaseline?: { id: string; started: number; total: CodexUsage };
   private threadId: string | null = null;
   private activeAbort: ((why: string) => void) | null = null;
   private pendingHandoff: string | null = null;
@@ -103,7 +96,7 @@ export class CodexEngine implements AgentEngine {
       fs.mkdirSync(p, { recursive: true });
     }
     ensureRbUfaShims(this.binDir);
-    const restore = d.store.latestUnconsumedHandoff();
+    const restore = d.isolated ? null : d.store.latestUnconsumedHandoff();
     if (restore) {
       this.pendingHandoff = restore.content;
       this.pendingHandoffId = restore.id;
@@ -136,6 +129,7 @@ export class CodexEngine implements AgentEngine {
   }
 
   syncPendingHandoffFromStore(): void {
+    if (this.d.isolated) return;
     if (this.pendingHandoff !== null) return;
     const restore = this.d.store.latestUnconsumedHandoff();
     if (restore) {
@@ -161,6 +155,7 @@ export class CodexEngine implements AgentEngine {
 
   resetSession(): void {
     this.threadId = null;
+    this.usageBaseline = undefined;
     this.seenPools.clear();
   }
 
@@ -201,11 +196,14 @@ export class CodexEngine implements AgentEngine {
     } catch { /* 日志落盘失败不影响主流程 */ }
   }
 
-  async run(prompt: string, limits: RunLimits, images?: ImagePart[]): Promise<RunResult> {
+  prepareSession(): void {
     if (this.takeFreshFlag()) {
       this.resetSession();
       this.d.log.info("收到刷新标记：下一轮新建 codex 会话");
     }
+  }
+
+  async run(prompt: string, limits: RunLimits, images?: ImagePart[]): Promise<RunResult> {
     const imageAbsPaths = this.stageImages(images);
     const imageSuffix = imageAbsPaths.length
       ? `\n\n【本轮附带图片本地路径】\n${imageAbsPaths.map((p, i) => `${i + 1}. ${path.relative(this.cwd, p)}`).join("\n")}`
@@ -261,6 +259,8 @@ export class CodexEngine implements AgentEngine {
     } else if (res.error) {
       this.d.log.warn(`codex 本轮报错（${res.error.slice(0, 120)}），丢弃会话，下一轮新建`);
       this.restorePendingHandoff();
+      this.resetSession();
+    } else if (this.d.isolated && (tooLong || nearLimit)) {
       this.resetSession();
     } else if (tooLong || nearLimit) {
       if (tooLong) this.d.log.info(`codex 会话累计已达上限，主动交接换新会话（上下文 ${ctxTokens ?? "?"} tokens）`);
@@ -388,6 +388,8 @@ export class CodexEngine implements AgentEngine {
     let firstToolAt: number | null = null;
     let lastToolEndAt: number | null = null;
     let seenThreadId = opts.threadId;
+    let baseline = opts.threadId ? this.usageBaseline : undefined;
+    let completed = false;
     let lastAgentText = "";
     let streamError = "";
 
@@ -495,14 +497,13 @@ export class CodexEngine implements AgentEngine {
     if (effort) {
       args.push("-c", `model_reasoning_effort=${effort}`);
     }
-    for (const imgPath of opts.imagePaths ?? []) {
-      args.push("-i", imgPath);
-    }
     if (opts.threadId) {
-      args.push("resume", opts.threadId, opts.prompt);
-    } else {
-      args.push(opts.prompt);
+      args.push("resume", opts.threadId);
     }
+    for (const imgPath of opts.imagePaths ?? []) {
+      args.push(`--image=${imgPath}`);
+    }
+    args.push("-");
 
     const pathParts = [
       this.binDir,
@@ -573,19 +574,28 @@ export class CodexEngine implements AgentEngine {
       }
       if (obj.type === "turn.completed" && obj.usage && typeof obj.usage === "object") {
         out.llmCalls++;
-        const u = obj.usage;
-        // codex 的 cached_input_tokens 已包含在 input_tokens 口径里，拆分出未命中部分避免重复累计。
-        const inputRaw = Number(u.input_tokens ?? 0) || 0;
-        const hit = Number(u.cached_input_tokens ?? 0) || 0;
-        const miss = Math.max(0, inputRaw - hit);
-        const outTok = (Number(u.output_tokens ?? 0) || 0) + (Number(u.reasoning_output_tokens ?? 0) || 0);
-        const stepRaw = inputRaw + outTok;
+        const total = {
+          input_tokens: Number(obj.usage.input_tokens) || 0,
+          cached_input_tokens: Number(obj.usage.cached_input_tokens) || 0,
+          output_tokens: Number(obj.usage.output_tokens) || 0,
+        };
+        const prev = baseline?.id === seenThreadId ? baseline : undefined;
+        const u = turnUsage(total, prev?.total);
+        if (seenThreadId) {
+          baseline = { id: seenThreadId, started: prev?.started ?? startedAt, total };
+          completed = true;
+          if (opts.recordSessionLog) this.usageBaseline = baseline;
+        }
+        const hit = Math.min(u.input_tokens, u.cached_input_tokens);
+        const miss = u.input_tokens - hit;
+        const outTok = u.output_tokens;
+        const stepRaw = u.input_tokens + outTok;
         out.cacheMiss = (out.cacheMiss ?? 0) + miss;
         out.cacheHit = (out.cacheHit ?? 0) + hit;
         out.outTokens = (out.outTokens ?? 0) + outTok;
         out.rawTokens = (out.rawTokens ?? 0) + stepRaw;
         out.tokens += Math.ceil(miss + outTok + hit * rate);
-        out.contextTokens = stepRaw;
+
         this.d.onUsage?.({
           ts: Date.now(),
           model: modelId,
@@ -622,8 +632,10 @@ export class CodexEngine implements AgentEngine {
             shell: plan.shell,
             windowsHide: true,
             detached: process.platform !== "win32",
-            stdio: ["ignore", "pipe", "pipe"],
+            stdio: ["pipe", "pipe", "pipe"],
           });
+          child.stdin?.on("error", () => { /* child 可能已提前退出 */ });
+          child.stdin?.end(opts.prompt, "utf8");
         } catch (e) {
           return resolve({ code: null, spawnError: (e as Error).message });
         }
@@ -687,6 +699,9 @@ export class CodexEngine implements AgentEngine {
         out.pendingTools = [...pendingBridgeTools.values()];
       }
 
+      if (completed && baseline) {
+        out.contextTokens = lastContext(baseline.id, baseline.started, baseline.total);
+      }
       if (!out.aborted && !out.error && seenThreadId && opts.recordSessionLog) {
         this.threadId = seenThreadId;
       }

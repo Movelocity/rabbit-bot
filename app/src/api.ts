@@ -108,6 +108,7 @@ const DEFAULT_PORT = 3738;
 const MAX_BUSINESS_EDGES = 1000;
 
 export interface ApiDeps {
+  companion?: ReturnType<import("./app.ts").App["companionMonitor"]>;
   cfg: Config;
   store: Store;
   log: Logger;
@@ -1517,6 +1518,16 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
           }
           throw new HttpError(404, "用法：GET|PUT /v1/watchdog");
         }
+        case "companion": {
+          if (!d.companion || method !== "GET") throw new HttpError(404, "未找到该接口");
+          res.setHeader("Cache-Control", "private, no-store");
+          if (parts.length === 2) return reply(200, d.companion.snapshot());
+          if (parts.length === 4 && parts[2] === "source" && /^[1-9]\d*$/.test(parts[3])) {
+            const text = d.companion.source(Number(parts[3]));
+            if (text) return reply(200, {text});
+          }
+          throw new HttpError(404, "来源不可用或已过期");
+        }
         case "memory-review": {
           if (parts.length === 2 && method === "GET") return reply(200, effectiveMemoryReviewSettings(d.cfg));
           if (parts.length === 2 && method === "PUT") {
@@ -1712,6 +1723,7 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
               pool: ws.pool,
               title: ws.title,
               /** token = 直接拿 RABBIT_BOT_API_TOKEN 进来的，没有浏览器登录会话 */
+              companion: !!d.companion,
               via: webSession ? "session" : "token",
             });
           }

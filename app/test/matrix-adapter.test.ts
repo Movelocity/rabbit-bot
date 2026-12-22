@@ -15,7 +15,7 @@ const rooms = {};
 function fakeFetch(handler: (url: string, init: any) => any) {
   const calls: { url: string; method: string; body: any }[] = [];
   (globalThis as any).fetch = async (url: string, init: any = {}) => {
-    const body = init.body ? JSON.parse(init.body) : null;
+    const body = typeof init.body === "string" ? JSON.parse(init.body) : (init.body ?? null);
     calls.push({ url, method: init.method ?? "GET", body });
     const out = handler(url, init) ?? {};
     const status = out.__status ?? 200;
@@ -328,4 +328,38 @@ test("Matrix：m.reaction 翻译成 reaction 消息，带被贴的事件 id", as
   assert.equal(got[0].reaction_to, "$prompt");
   assert.equal(got[0].from_self, false);
   assert.ok(calls.length >= 0);
+});
+
+test("Matrix：sendImage 先 POST 上传媒体再 PUT m.image", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mx-send-img-"));
+  const imgFile = path.join(dir, "sample.png");
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  fs.writeFileSync(imgFile, pngBytes);
+  try {
+    const calls = fakeFetch((url) => {
+      if (url.includes("/_matrix/media/v3/upload")) return { content_uri: "mxc://mx.test/abc123" };
+      if (url.includes("/send/m.room.message/")) return { event_id: "$img-sent" };
+      return {};
+    });
+    const a = new MatrixAdapter(
+      { homeserver: "https://mx.test", userId: SELF, accessToken: "t", stateFile: path.join(dir, "state.json") },
+      logger,
+    );
+    const res = await a.sendImage("!room1:mx.test", imgFile, { caption: "看看这张图" });
+    assert.equal(res.msgId, "$img-sent");
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].method, "POST");
+    assert.ok(calls[0].url.includes("/_matrix/media/v3/upload?filename=sample.png"));
+    assert.equal(Buffer.from(calls[0].body).length, pngBytes.length);
+    assert.equal(calls[1].method, "PUT");
+    assert.deepEqual(calls[1].body, {
+      msgtype: "m.image",
+      body: "看看这张图",
+      filename: "sample.png",
+      url: "mxc://mx.test/abc123",
+      info: { mimetype: "image/png", size: pngBytes.length },
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

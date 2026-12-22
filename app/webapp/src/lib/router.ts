@@ -16,6 +16,7 @@ export const SETTINGS_VIEWS = [
   "graph",
   "skills",
   "work-memory",
+  "companion",
   "bots",
   "schedules",
   "settings",

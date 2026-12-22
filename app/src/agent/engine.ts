@@ -74,6 +74,8 @@ export interface ImagePart { type: "image"; data: string; mimeType: string }
 
 /** 抽象：便于测试替换 */
 export interface AgentEngine {
+  /** 组装本轮提示词前处理会话刷新，避免在标记已读池之后清空 seenPools。 */
+  prepareSession?(): void;
   /** 本会话里已经给过上下文的池（新会话时清空） */
   readonly seenPools: Set<string>;
   /** 当前引擎是否支持运行中原生 Steer-in（把新消息安全插进正在运行的对话） */
@@ -626,6 +628,10 @@ export class SwitchableEngine implements AgentEngine {
 
   get loopGuard() {
     return this.mode === "pi" ? this.ensurePi().loopGuard : "builtin";
+  }
+
+  prepareSession(): void {
+    this.current().prepareSession?.();
   }
 
   get seenPools(): Set<string> {

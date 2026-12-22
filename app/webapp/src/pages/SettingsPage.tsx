@@ -15,7 +15,10 @@ import { ExecutorsView } from "./manage/ExecutorsView.tsx";
 import { PersonaView } from "./manage/PersonaView.tsx";
 import { UsersView } from "./manage/UsersView.tsx";
 import { TaskStatsView } from "./manage/TaskStatsView.tsx";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useApi } from "../lib/api-context.tsx";
+import { useRoute } from "../lib/use-route.tsx";
+import { CompanionView } from "./manage/CompanionView.tsx";
 import { Button } from "../components/ui.tsx";
 import { Drawer } from "../components/Drawer.tsx";
 
@@ -25,6 +28,7 @@ const LABELS: Record<SettingsView, string> = {
   graph: "业务图谱",
   skills: "技能",
   "work-memory": "工作记忆",
+  companion: "Astra 陪伴",
   bots: "机器人管理",
   schedules: "调度与日程",
   settings: "调度开关",
@@ -39,7 +43,7 @@ const LABELS: Record<SettingsView, string> = {
 const GROUPS: { label: string; views: SettingsView[] }[] = [
   {
     label: "大脑与记忆",
-    views: ["models", "memories", "graph", "skills", "work-memory"],
+    views: ["models", "memories", "graph", "skills", "work-memory", "companion"],
   },
   {
     label: "接入与安全",
@@ -74,13 +78,28 @@ export function SettingsPage({
   onLogout: () => void;
   reloadSignal: number;
 }) {
+  const request = useApi();
+  const {navigate} = useRoute();
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  useEffect(() => {
+    let active = true;
+    request<{companion?:boolean}>("/v1/auth/me")
+      .then(me => { if (active) setEnabled(me.companion === true); })
+      .catch(() => { if (active) setEnabled(false); });
+    return () => { active = false; };
+  }, [request, reloadSignal]);
+  useEffect(() => {
+    if (view === "companion" && enabled === false)
+      navigate({tab:"settings",view:"models"},{replace:true});
+  }, [view, enabled, navigate]);
   const [rulesDrawerOpen, setRulesDrawerOpen] = useState(false);
   const [rulesReload, setRulesReload] = useState(0);
 
+  if (view === "companion" && !enabled) return null;
   if (view === "memories") {
     return (
       <div className="flex h-full min-h-0 max-[820px]:flex-col">
-        <SettingsNav view={view} onViewChange={onViewChange} onLogout={onLogout} />
+        <SettingsNav companion={!!enabled} view={view} onViewChange={onViewChange} onLogout={onLogout} />
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg">
           <MemoriesPage reloadSignal={reloadSignal} />
         </div>
@@ -91,7 +110,7 @@ export function SettingsPage({
   if (view === "graph") {
     return (
       <div className="flex h-full min-h-0 max-[820px]:flex-col">
-        <SettingsNav view={view} onViewChange={onViewChange} onLogout={onLogout} />
+        <SettingsNav companion={!!enabled} view={view} onViewChange={onViewChange} onLogout={onLogout} />
         <div className="min-h-0 min-w-0 flex-1 bg-bg">
           <BusinessPage reloadSignal={reloadSignal} />
         </div>
@@ -102,7 +121,7 @@ export function SettingsPage({
   if (view === "approvals") {
     return (
       <div className="flex h-full min-h-0 max-[820px]:flex-col">
-        <SettingsNav view={view} onViewChange={onViewChange} onLogout={onLogout} />
+        <SettingsNav companion={!!enabled} view={view} onViewChange={onViewChange} onLogout={onLogout} />
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg">
           <ApprovalsPage reloadSignal={reloadSignal} onOpenTask={onOpenTask} embedded />
         </div>
@@ -112,7 +131,7 @@ export function SettingsPage({
 
   return (
     <div className="flex h-full min-h-0 max-[820px]:flex-col">
-      <SettingsNav view={view} onViewChange={onViewChange} onLogout={onLogout} />
+      <SettingsNav companion={!!enabled} view={view} onViewChange={onViewChange} onLogout={onLogout} />
       <div className="rb-thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg px-[clamp(14px,3vw,34px)] pb-12 pt-5 max-[820px]:px-3.5 max-[820px]:pb-10 max-[820px]:pt-3">
         <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
           <h1 className="rb-display m-0 text-[22px] font-semibold leading-tight">{LABELS[view]}</h1>
@@ -123,6 +142,7 @@ export function SettingsPage({
           ) : null}
         </div>
 
+        {view === "companion" && <CompanionView reloadSignal={reloadSignal} />}
         {view === "models" && <ModelsView reloadSignal={reloadSignal} />}
         {view === "skills" && <SkillsView reloadSignal={reloadSignal} />}
         {view === "work-memory" && <WorkingMemoryView reloadSignal={reloadSignal} />}
@@ -155,10 +175,12 @@ export function SettingsPage({
 }
 
 function SettingsNav({
+  companion,
   view,
   onViewChange,
   onLogout,
 }: {
+  companion: boolean;
   view: SettingsView;
   onViewChange: (view: SettingsView) => void;
   onLogout: () => void;
@@ -167,7 +189,7 @@ function SettingsNav({
     <SideNav ariaLabel="设置范围">
       {GROUPS.map((group) => (
         <SideNavGroup key={group.label} label={group.label}>
-          {group.views.map((item) => (
+          {group.views.filter(item => item !== "companion" || companion).map((item) => (
             <SideNavItem
               key={item}
               active={view === item}
