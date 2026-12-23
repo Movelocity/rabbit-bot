@@ -941,7 +941,7 @@ export interface OpencodeCaps {
   title: boolean;
   formatJson: boolean;
   permission: "--auto" | "--dangerously-skip-permissions" | "--yolo" | null;
-  /** 2.0.32 起目录改成 run 子命令的位置参数 `<opencode> <subcommand> [flags] [<directory>]`，两个 flag 都不存在 */
+  /** 仅当 `run --help` 自身声明 `[<directory>]` 时才传位置目录参数；全局 `--help` 的 `[<directory>]` 在 `run` 下会被当成 `<message...>` 吞进 prompt */
   positionalDir?: boolean;
   /** run --help 里有 --standalone：起私有 server，会话目录跟随进程 cwd，且不受共享 serve 的 provider 热更新波及 */
   standalone?: boolean;
@@ -987,7 +987,7 @@ function probeOpencodeCaps(bin: string): OpencodeCaps | null {
     caps = {
       dir: listsFlag(runHelp, "--dir"),
       directory: listsFlag(globalHelp, "--directory") || listsFlag(runHelp, "--directory"),
-      positionalDir: /\[<directory>\]/.test(globalHelp) || /\[<directory>\]/.test(runHelp),
+      positionalDir: /\[<directory>\]/.test(runHelp),
       standalone: listsFlag(runHelp, "--standalone"),
       session: listsFlag(runHelp, "--session") ? "long"
         : listsFlag(runHelp, "-s") ? "short"
@@ -1046,9 +1046,9 @@ export function buildOpencodeArgs(
 
   if (!caps) args.push("--dangerously-skip-permissions");
   else if (caps.permission) args.push(caps.permission);
-  // 2.0.32 的全局用法是 `<opencode> <subcommand> [flags] [<directory>]`，
-  // 目录必须是最后一个位置参数。放到 run 后面会被当成 message 吞进 prompt，
-  // 真正决定目录的反而是 $PWD（见 RUNNER_REAPER_JS 里的覆盖）。
+  // 只有 `run --help` 自身声明了 `[<directory>]` 时才传位置目录参数；
+  // opencode v2.x 的全局 `--help` 虽然也有 `[<directory>]`，但 `run` 的位置参数是 `[<message...>]`，
+  // 把 wd 放到 run 末尾不会被用来切目录，反而会被拼进 prompt。真实目录由 spawn 的 cwd + $PWD + --standalone 决定。
   if (!caps?.directory && !caps?.dir && caps?.positionalDir && wd) args.push(wd);
   return args;
 }

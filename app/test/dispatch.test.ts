@@ -320,6 +320,20 @@ test("opencode 2.0.32：目录走 run 位置参数 + --standalone 私有 server�
   // work_dir 为空时不得把空串当位置参数吞 prompt
   const noWd = buildOpencodeArgs({ ...task, work_dir: "" }, "读 doc", false, caps32);
   assert.equal(noWd[1], "--standalone", "空目录不应出现在 run 之后");
+
+  // opencode v2.6.7：`[<directory>]` 只在全局 help 里，run --help 没有，probe 结果为 positionalDir: false；
+  // 不得把 work_dir 追加到 run 末尾，否则会被当成 <message...> 拼进 prompt。
+  const caps267 = {
+    dir: false, directory: false, positionalDir: false, standalone: true,
+    session: "long" as const, model: "long" as const, title: true, formatJson: true,
+    permission: "--auto" as const,
+  };
+  const a267 = buildOpencodeArgs(task, "读 doc 并执行", false, caps267);
+  assert.deepEqual(a267, [
+    "run", "--standalone", "读 doc 并执行",
+    "--title", "#9 切模型", "--format", "json", "--auto",
+  ]);
+  assert.equal(a267.includes(workDir), false, "run 子命令不声明 [<directory>] 时不得把 work_dir 拼进 argv");
 });
 
 test("opencode 参数探测失败时保持旧行为；版本不支持恢复会话时明确报错", () => {

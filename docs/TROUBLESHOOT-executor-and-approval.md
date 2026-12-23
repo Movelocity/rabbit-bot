@@ -133,6 +133,11 @@ opencode run --auto ""             # "You must provide a message" ＝ flag 被�
 **工作目录不要靠参数传**：`launch()` 用 `spawn(bin, args, {cwd: workDir})`，
 CLI 以当前目录为项目根。加了目录参数只会多一个版本兼容问题。
 
+**v2.6.7 踩坑补充（2026-12-23）**：
+
+- **`positionalDir` 误判**：`opencode --help` 顶层用法带 `[<directory>]`，但 `opencode run --help` 的位置参数是 `[<message...>]`。之前 `probeOpencodeCaps()` 对全局 help 也匹配 `/\[<directory>\]/`，导致 `buildOpencodeArgs()` 把 `work_dir` 追加到 `run` 末尾，实测该参数不会切目录，反而被拼进用户 prompt 末尾。现已改为只匹配 `runHelp`，工作目录靠 `spawn({ cwd, env: { PWD } })` + `--standalone` 决定（识别 `AGENTS.md` 正常）。
+- **旧插件 `Plugin failed: ufa-callback.js`**：`~/.config/opencode/plugins/ufa-callback.js` 是早期 `/Users/viking/Documents/UFA-WA` 遗留的 OpenCode v1 命名导出插件，在 v2.6.7 下因缺少带 `id` 的默认导出而加载失败。`rabbit-bot` 不依赖它（任务回调走自身 API + 任务池），删除文件后执行 `opencode reload` 即可消除报错（`magpie-models.js` 保持保留）。
+
 ---
 
 ## 4. `session_id` 落库为空、恢复用不了
