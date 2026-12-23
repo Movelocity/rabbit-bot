@@ -483,7 +483,7 @@ export class App {
       const allowed = tools.filter(t => ["chat","task","schedule","approval"].includes(t.name));
       this.privateEngine = new CodexEngine({
         cfg, store:this.store, log:this.log, isolated:true, inMemorySessions:true,
-        tools:[...allowed, companionTool(c,()=>this.currentUnread,()=>this.observations,()=>this.clock.now())],
+        tools:[...allowed, companionTool(c,()=>this.currentUnread,()=>this.observations,()=>this.clock.now(),async()=>this.privateTurn && await this.verifiedPair() && !this.store.unreadCount(c.pool))],
         systemPrompt:()=>systemPrompt(cfg,this.emoji.commonIds(),this.store,true),
         model:o.model, codexBin:o.codexBin,
         beforeBridgeToolCall:(name,args)=>this.guardBridgeToolCall(name,args),

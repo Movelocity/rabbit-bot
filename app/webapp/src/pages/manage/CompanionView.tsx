@@ -28,6 +28,8 @@ interface MindSnapshot {
         reason: string | null;
         checked: number | null;
         timing: string | null;
+        checks?: number;
+        changes?: { ts: number; timing: string }[];
         priority: number | null;
         status: string;
       }[];
@@ -136,6 +138,18 @@ function MindPanel({ mind, time }: { mind: MindSnapshot; time: (ts: number) => s
                         {c.timing && <span>{c.timing === "ready" ? "时机合适" : reasons[c.timing]}</span>}
                         <span>{c.checked ? time(c.checked) : ""}</span>
                         <span>未发送</span>
+                        {!!c.checks && (
+                          <details className="basis-full mt-1">
+                            <summary className="cursor-pointer text-accent-ink">
+                              近 14 天评估 {c.checks} 次 · 查看时机变化
+                            </summary>
+                            {c.changes?.map((x) => (
+                              <div className="mt-1" key={x.ts}>
+                                {time(x.ts)}　{x.timing === "ready" ? "时机合适" : reasons[x.timing]}
+                              </div>
+                            ))}
+                          </details>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -165,7 +179,9 @@ function MindPanel({ mind, time }: { mind: MindSnapshot; time: (ts: number) => s
       </div>
       <details className="border-t border-border pt-3 text-xs">
         <summary className="cursor-pointer font-medium">反思与候选统计 · 近 14 天</summary>
-        <p className="mt-2 text-muted">来源按每次输入计数。观点和提议分别评估，均不占用模拟发送额度。</p>
+        <p className="mt-2 text-muted">
+          检查次数包含复评，时机合适后停止复评。权限拦截与时机不合可同时发生，均不占用模拟发送额度。
+        </p>
         <div className="overflow-x-auto">
           <table className="mt-2 w-full whitespace-nowrap text-right tabular-nums">
             <thead>

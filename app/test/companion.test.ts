@@ -224,9 +224,16 @@ test("mixed wakes separate threads, cursors, prompts and shadow from the live ad
     if (mode === "reject") verified = false;
     const r = await app.hub.send(b.pool_id, "private_reply");
     return {
-      assistantText:"private_reply", llmCalls:1, tokens:20, rawTokens:80, contextTokens:60,
-      cacheHit:60, cacheMiss:10, outTokens:10, aborted:false,
-      toolCalls:[{name:"chat",args:{action:"send",content:"private_reply"},ok:r.ok}],
+      assistantText: "private_reply",
+      llmCalls: 1,
+      tokens: 20,
+      rawTokens: 80,
+      contextTokens: 60,
+      cacheHit: 60,
+      cacheMiss: 10,
+      outTokens: 10,
+      aborted: false,
+      toolCalls: [{ name: "chat", args: { action: "send", content: "private_reply" }, ok: r.ok }],
     };
   };
   await wake();
@@ -315,8 +322,9 @@ function idea(seq: number) {
 const ok = async () => true;
 test("Mind previews never grant contact, even with no pending thread", async () => {
   const { store, c, add } = fixture();
+  const time = Date.parse("2026-01-02T10:30:00+08:00");
   const m = add("主动交流的质量究竟应该怎么判断呢");
-  c.settle([m], [], time);
+  c.settle([m], [], time - H / 2);
   let calls = 0;
   const run = async (prompt: string) => {
     calls++;
@@ -365,9 +373,9 @@ test("Mind previews never grant contact, even with no pending thread", async () 
 test("Mind refuses unsupported, empty, generic, replayed and revoked output", async () => {
   const { c, add } = fixture();
   const submit = async (n: number, f: (seq: number) => unknown) => {
-    const now = time + n * H,
-      m = add("讨论主动交流的动机和内容差异", now);
-    c.settle([m], [], now);
+    const now = time + n * H + H / 2,
+      m = add("讨论主动交流的动机和内容差异", now - H / 2);
+    c.settle([m], [], now - H / 2);
     await c.mind.reflect(
       now,
       async () => JSON.stringify(f(m.seq)),
@@ -424,10 +432,10 @@ test("Mind and invited thread use the same gate and only the invitation consumes
   const m = add("聊聊主动交流究竟需要哪些信息");
   c.settle([m, add("晚点可以问我")], [], time);
   await c.mind.reflect(
-    time,
+    time + H / 2,
     async () => JSON.stringify(idea(m.seq)),
     ok,
-    () => time,
+    () => time + H / 2,
   );
   assert.deepEqual(c.shadow(time + 2 * H, false, true), ["would_send", "policy_blocked", "policy_blocked"]);
   const candidates = c.snapshot(time + 2 * H).mind.topics[0].versions[0].candidates;
@@ -507,5 +515,172 @@ test("时光按本人明示的生日记录，换绑定后不可见", () => {
   assert.equal(birthday?.day, "2026-05-03");
   assert.equal(birthday?.annual, true);
   const other = new Companion(store, { ...binding, peer: "@other:test" }, "Asia/Shanghai");
-  assert.equal(other.calendar.view(time).items.some((e) => e.id), false);
+  assert.equal(
+    other.calendar.view(time).items.some((e) => e.id),
+    false,
+  );
+});
+test("L1 only responds to explicit private questions and never injects or commits an idea", async () => {
+  const { c, store, add } = fixture();
+  const m = add("我们继续谈谈主动交流的节奏和频率");
+  c.settle([m], [], time);
+  assert.equal(c.mind.due(time + H / 2 - 1), false);
+  assert.equal(c.mind.due(time + H / 2), true);
+  await c.mind.reflect(
+    time + H / 2,
+    async () => JSON.stringify(idea(m.seq)),
+    ok,
+    () => time + H / 2,
+  );
+  let request = add("普通聊天，今晚想吃面条");
+  let verified = true;
+  const tool = companionTool(
+    c,
+    () => [request],
+    () => [],
+    () => time + H,
+    async () => verified,
+  );
+  const ask = async (action: string, extra = {}) =>
+    JSON.stringify((await tool.execute("q", { action, ...extra })).content);
+  assert.ok(!c.context(time + H, [request]).includes(idea(m.seq).claim));
+  assert.ok(!(await ask("thoughts")).includes("连续性"));
+  request = add("你最近在想什么？", time + H, "@other:example.org");
+  assert.ok(!(await ask("thoughts")).includes("连续性"));
+  request = add("你最近在想什么？", time + H);
+  verified = false;
+  assert.ok(!(await ask("thoughts")).includes("连续性"));
+  verified = true;
+  const before = store.db.prepare("SELECT total_changes() n").get();
+  assert.match(await ask("thoughts"), /连续性/);
+  assert.match(await ask("interests"), /主动交流/);
+  assert.match(await ask("proposals"), /比较两种/);
+  assert.match(await ask("history", { topic: 1 }), /连续性/);
+  assert.match(await ask("search", { query: "节奏" }), /连续性/);
+  assert.doesNotMatch(await ask("search", { query: "节奏" }), /我们继续谈谈/);
+  assert.doesNotMatch(await ask("search", { query: "无关" }), /连续性/);
+  assert.deepEqual(store.db.prepare("SELECT total_changes() n").get(), before);
+  c.settle([request], [], time + H);
+  assert.equal(c.mind.snapshot(time + H).pending, 0);
+  c.forget();
+  assert.doesNotMatch(await ask("thoughts"), /连续性/);
+});
+test("Shadow retries until ready across restarts without borrowing permission", async () => {
+  const { c, store, add } = fixture();
+  const m = add("讨论一下长期交流的意义和形式");
+  c.settle([m], [], time);
+  await c.mind.reflect(
+    time + H / 2,
+    async () => JSON.stringify(idea(m.seq)),
+    ok,
+    () => time + H / 2,
+  );
+  c.shadow(time + H / 2, true, true);
+  const again = new Companion(store, binding, "Asia/Shanghai");
+  assert.ok(again.needsPairCheck(time + H));
+  again.shadow(time + H, false, true);
+  again.shadow(time + 2 * H, false, true);
+  const view = again.snapshot(time + 2 * H);
+  assert.equal(view.lastShadow, 0);
+  assert.equal(view.mind.days[0].checks, 6);
+  const candidate = view.mind.topics[0].versions[0].candidates[0];
+  assert.deepEqual(
+    candidate.changes.map((x) => x.timing),
+    ["ready", "recent", "busy"],
+  );
+  assert.equal(candidate.reason, "policy_blocked");
+  assert.equal(again.needsPairCheck(time + 3 * H), false);
+});
+test("Mind merges related ideas and prevents stale output after a new turn", async () => {
+  const { c, add } = fixture();
+  const m = add("聊聊主动交流的各种形式");
+  c.settle([m], [], time);
+  await c.mind.reflect(
+    time + H / 2,
+    async () => JSON.stringify(idea(m.seq)),
+    ok,
+    () => time + H / 2,
+  );
+  const n = add("主动交流是否也可以从上次的争议继续", time + 6 * H);
+  c.settle([n], [], time + 6 * H);
+  await c.mind.reflect(
+    time + 7 * H,
+    async (prompt) => {
+      assert.ok(prompt.includes(idea(m.seq).claim));
+      return JSON.stringify({
+        ...idea(n.seq),
+        title: "持续对话",
+        claim: "从分歧找到新的问题也有助于澄清原有判断",
+        proposal: null,
+        continueTopic: true,
+      });
+    },
+    ok,
+    () => time + 7 * H,
+  );
+  const view = c.mind.snapshot(time + 7 * H);
+  assert.equal(view.topics.length, 1);
+  assert.equal(view.topics[0].versions.length, 2);
+  const t = time + 24 * H;
+  const a = add("我在学习辨别不同种类的植物", t);
+  c.settle([a], [], t);
+  await c.mind.reflect(
+    t + H,
+    async () => {
+      add("刚才那个问题还没说完", t + H);
+      return JSON.stringify({
+        ...idea(a.seq),
+        title: "植物",
+        claim: "观察叶片能为植物辨认提供帮助",
+        proposal: null,
+      });
+    },
+    ok,
+    () => t + H,
+  );
+  assert.equal(c.mind.snapshot(t + H).runs[0].outcome, "stale");
+});
+
+test("L1 recognizes explicit questions but not casual statements, quoted requests or refusals", async () => {
+  const { asksMind } = await import("../src/core/companion/mind.ts");
+  for (const text of [
+    "你最近在想什么？",
+    "最近有什么想和我讨论的？",
+    "上次聊完 AI 永生，你后来有什么新想法吗？",
+    "有没有什么事情你和我的看法不一样？",
+    "你有什么想和我一起尝试的吗？",
+    "你最近都在想些什么",
+    "你的观点变了吗？",
+  ])
+    assert.equal(asksMind(text), true, text);
+  for (const text of [
+    "我今天有个新想法",
+    "我知道你想和我吃饭",
+    "别查你最近在想什么",
+    "她说“你最近在想什么？”",
+    "今天聊聊广播",
+    "不用告诉我你的观点",
+  ])
+    assert.equal(asksMind(text), false, text);
+});
+
+test("upgrade preserves old Shadow observations and wakes pending candidates once", async () => {
+  const { c, store, add } = fixture();
+  const m = add("主动交流与主动提问频率有什么关联");
+  c.settle([m], [], time);
+  await c.mind.reflect(
+    time + H,
+    async () => JSON.stringify(idea(m.seq)),
+    ok,
+    () => time + H,
+  );
+  c.shadow(time + H, true, true);
+  store.db.exec("DROP TABLE mind_checks");
+  store.db.prepare("UPDATE companion_state SET next_check=?").run(time + 24 * H);
+  const updated = new Companion(store, binding, "Asia/Shanghai");
+  assert.ok(updated.needsPairCheck(time + 2 * H));
+  updated.shadow(time + 2 * H, false, true);
+  assert.equal(updated.snapshot(time + 2 * H).mind.days[0].checks, 4);
+  const again = new Companion(store, binding, "Asia/Shanghai");
+  assert.ok(again.state().next_check > time + 2 * H);
 });
