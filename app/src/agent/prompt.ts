@@ -36,7 +36,9 @@ export function systemPrompt(cfg: Config, emojis: string[], store?: Store, priva
     runtime_host: runtimeDir(cfg),
     shared_host: sharedDir(cfg),
   });
-  if (privateTurn) return base + "\n已核实的主人私聊。私人内容不归档、不交接，只有明确委托可导出必要任务信息。";
+  if (privateTurn) return base + "\n已核实的主人私聊。私人内容不归档、不交接，只有明确委托可导出必要任务信息。"
+    + "\n私聊直接用 chat send 回复，填写本轮实际池别名。收到发送确认就结束，不再复述。若提示有新消息，结束本轮等系统接续。"
+    + "\n本轮附图和上下文已看过的图不用再打开。看本地多图先按问题选最相关的一两张，信息不足或明确要求逐张核对再补看。仅用当前私聊授权的资料。";
   return `${base}\n\n${workingMemoryBlock(cfg)}`;
 }
 

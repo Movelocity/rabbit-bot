@@ -61,3 +61,12 @@ test("老图片没有 attachment.id：从文件名 img_xxx 反推，提示词里
   assert.equal(picked[0].id, "img_abc1234567");
   assert.equal(picked[0].seq, 9);
 });
+
+test("私聊同轮相同图片只传一次，保留各消息索引", async () => {
+  const { indexPrivateImages } = await import("../src/app.ts");
+  const { images, index } = indexPrivateImages(["A","B","A"].map((data, seq) => ({
+    seq, id: String(seq), image: { type:"image", mimeType:"image/png", data },
+  })));
+  assert.deepEqual(images.map(i=>i.data), ["A","B"]);
+  assert.deepEqual(index.split("\n").map(line=>line.slice(-2)), ["图1","图2","图1"]);
+});

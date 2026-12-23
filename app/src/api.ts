@@ -1519,9 +1519,27 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
           throw new HttpError(404, "用法：GET|PUT /v1/watchdog");
         }
         case "companion": {
-          if (!d.companion || method !== "GET") throw new HttpError(404, "未找到该接口");
+          if (!d.companion) throw new HttpError(404, "未找到该接口");
           res.setHeader("Cache-Control", "private, no-store");
-          if (parts.length === 2) return reply(200, d.companion.snapshot());
+          if (!await d.companion.canRead()) throw new HttpError(403, "暂时无法确认陪伴私聊成员");
+          if (parts[2] === "calendar") {
+            if (method === "GET" && parts.length === 3) {
+              const year = url.searchParams.get("year");
+              if (year !== null && !/^(19|20|21)\d{2}$/.test(year)) throw new HttpError(400, "年份超出范围");
+              return reply(200, d.companion.calendar(year ? Number(year) : undefined));
+            }
+            const id = parts.length === 4 && /^[1-9]\d*$/.test(parts[3]) ? Number(parts[3]) : undefined;
+            if ((method === "POST" && parts.length === 3) || (id && (method === "PUT" || method === "DELETE"))) {
+              if (!d.companion.changeEvent(method, id, body))
+                throw new HttpError(400, "请检查日期、标题、记录是否已存在或已删除");
+              return reply(200, {ok:true});
+            }
+          }
+          if (method !== "GET") throw new HttpError(404, "未找到该接口");
+          if (parts.length === 2) {
+            const snapshot = d.companion.snapshot();
+            return reply(200, url.searchParams.has("calendar") ? { ...snapshot, calendar: d.companion.calendar() } : snapshot);
+          }
           if (parts.length === 4 && parts[2] === "source" && /^[1-9]\d*$/.test(parts[3])) {
             const text = d.companion.source(Number(parts[3]));
             if (text) return reply(200, {text});

@@ -363,3 +363,24 @@ test("Matrix：sendImage 先 POST 上传媒体再 PUT m.image", async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Matrix 私聊瞬断只复用原事务一次，核验失败或权限错误不重发", async () => {
+  const adapter = new MatrixAdapter({ userId: SELF } as any, logger);
+  const paths: string[] = [];
+  let failure = "503 unavailable";
+  (adapter as any).request = async (_method: string, path: string) => {
+    paths.push(path);
+    if (paths.length === 1) throw new Error(failure);
+    return {event_id:"event"};
+  };
+  assert.equal((await adapter.sendText("room","test",async()=>true)).msgId, "event");
+  assert.equal(paths.length, 2);
+  assert.equal(paths[0], paths[1]);
+  paths.length = 0;
+  await assert.rejects(adapter.sendText("room","test",async()=>false), /503/);
+  assert.equal(paths.length, 1);
+  failure = "403 forbidden";
+  paths.length = 0;
+  await assert.rejects(adapter.sendText("room","test",async()=>true), /403/);
+  assert.equal(paths.length, 1);
+});

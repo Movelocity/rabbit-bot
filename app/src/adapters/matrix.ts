@@ -49,6 +49,11 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+function transient(err: unknown): boolean {
+  return err instanceof Error && (err.name === "AbortError" || err instanceof TypeError ||
+    /^(408|50[0234])\b/.test(err.message));
+}
+
 export class MatrixAdapter implements IMAdapter {
   readonly platform = "matrix" as const;
   private sink: ((m: InboundMessage) => void) | null = null;
@@ -92,7 +97,7 @@ export class MatrixAdapter implements IMAdapter {
 
   // ---- 对外：发送 ----
 
-  async sendText(roomId: string, text: string): Promise<SendResult> {
+  async sendText(roomId: string, text: string, canRetry?: () => Promise<boolean>): Promise<SendResult> {
     // txnId 只需要在同一个房间内唯一；用「进程启动时刻 + 自增」保证重启后不撞
     const txn = `${Date.now().toString(36)}-${++this.txn}`;
     // 只在真的命中 markdown 标记时才带 formatted_body：纯文本里出现 *、_、# 不该被改写，
@@ -102,7 +107,13 @@ export class MatrixAdapter implements IMAdapter {
       content.format = "org.matrix.custom.html";
       content.formatted_body = markdownToHtml(text);
     }
-    const r = await this.request("PUT", `/rooms/${encodeURIComponent(roomId)}/send/m.room.message/${txn}`, content);
+    const put = () => this.request("PUT", `/rooms/${encodeURIComponent(roomId)}/send/m.room.message/${txn}`, content);
+    const r = await put().catch(async err => {
+      if (!canRetry || !transient(err)) throw err;
+      await sleep(250);
+      if (!await canRetry()) throw err;
+      return put(); // 原事务 ID，避免响应丢失后重复投递
+    });
     if (!r?.event_id) throw new Error(`Matrix 发送失败：${JSON.stringify(r).slice(0, 200)}`);
     return { msgId: r.event_id as string };
   }
@@ -218,7 +229,12 @@ export class MatrixAdapter implements IMAdapter {
   async verifyPair(room: string, peer: string, bot: string): Promise<boolean> {
     if (bot !== this.opts.userId || bot === peer) return false;
     try {
-      const data = await this.request("GET", `/rooms/${encodeURIComponent(room)}/joined_members`, null, 5000);
+      const members = () => this.request("GET", `/rooms/${encodeURIComponent(room)}/joined_members`, null, 5000);
+      const data = await members().catch(async err => {
+        if (!transient(err)) throw err;
+        await sleep(250);
+        return members();
+      });
       const ids = Object.keys(data?.joined ?? {});
       return ids.length === 2 && ids.includes(bot) && ids.includes(peer);
     } catch { return false; }
@@ -533,6 +549,7 @@ export class MatrixAdapter implements IMAdapter {
         signal: ac.signal,
       });
       const text = await res.text();
+      if (!res.ok && res.status >= 500) throw new Error(`${res.status} Matrix HTTP error`);
       const json = text ? JSON.parse(text) : {};
       if (!res.ok) throw new Error(`${res.status} ${json?.errcode ?? ""} ${json?.error ?? text.slice(0, 120)}`);
       return json;

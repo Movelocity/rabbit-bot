@@ -1,3 +1,4 @@
+import { reflectOnce } from "./core/companion/reflect.ts";
 /** 组装：Store + Hub + Scheduler + RunQueue + Agent 引擎；处理唤醒。 */
 import path from "node:path";
 import fs from "node:fs";
@@ -91,6 +92,17 @@ export function dayStartOf(now: number, tz = "Asia/Shanghai"): number {
 export type TaskDecision = "approved" | "rejected" | "timeout" | "cancelled";
 
 export interface PickedImage { seq: number; id: string; image: ImagePart }
+
+/** 同轮重复的附件共用一张图，所有原消息仍有独立索引。 */
+export function indexPrivateImages(picked: PickedImage[]) {
+  const images: ImagePart[] = [];
+  const index = picked.map(({image, seq, id}) => {
+    let slot = images.findIndex(item => item.mimeType === image.mimeType && item.data === image.data);
+    if (slot < 0) slot = images.push(image) - 1;
+    return `#${seq} 图片#${id} → 图${slot + 1}`;
+  });
+  return {images, index: index.join("\n")};
+}
 
 /**
  * 从消息里挑最近的 N 张图，并带回每张图的 id 和消息 seq。
@@ -192,6 +204,7 @@ export class App {
   private companion?: Companion;
   private privateEngine?: CodexEngine;
   private privateTurn = false;
+  private privateSendBlock?: "superseded" | "unverified" | "uncertain";
   private observations: Observation[] = [];
   private get turnEngine(): AgentEngine {
     return this.privateTurn ? this.privateEngine! : this.engine;
@@ -202,12 +215,19 @@ export class App {
     const c = this.companion;
     if (!c) return undefined;
     return {
+      canRead: async () => {
+        const pool=this.store.getPool(c.pool);
+        return !!pool && !pool.archived && await this.verifiedPair();
+      },
+      calendar: (year?:number) => c.calendar.view(this.clock.now(),year),
+      changeEvent: c.calendar.change.bind(c.calendar),
       snapshot: () => c.snapshot(this.clock.now()),
-      source: (seq: number) => c.read(seq, this.clock.now()),
+      source: (seq: number) => c.read(seq, this.clock.now()) ?? c.mind.source(seq,this.clock.now()) ?? c.calendar.source(seq),
     };
   }
 
   private shadowBusy = false;
+  private reflectionAbort = new AbortController();
   private async checkShadow(now: number) {
     const c = this.companion;
     if (!c || this.shadowBusy) return;
@@ -216,6 +236,23 @@ export class App {
       const verified = c.needsPairCheck(now) && await this.verifiedPair();
       const reasons = c.shadow(this.clock.now(),this.queue.isBusy(),verified);
       if (reasons?.length) this.log.info("[companion:shadow] " + reasons.join(","));
+      if (!this.o.inMemorySessions && !this.reviewBusy && !this.queue.isBusy() && c.mind.due(now)) {
+        const cfg=this.o.cfg;
+        const day=dayKey(now,cfg.timezone);
+        const usage=this.store.getUsage(day);
+        const cap=cfg.limits.dailyCny??0;
+        if(tokensLeftOf(cfg,usage.tokens)<6000||callsLeftOf(cfg,usage.llm_calls)<1||
+          (cap>0 && usage.cost_usd*(cfg.limits.usdCny||7.1)>=cap))return;
+        await c.mind.reflect(now,async prompt=>{
+          const model=this.o.model.id;
+          const res=await reflectOnce(prompt,model,this.o.codexBin,this.reflectionAbort.signal);
+          const tokens=Math.ceil(res.cacheHit*cfg.limits.cacheReadRate+res.cacheMiss+res.outTokens);
+          const extra=this.usageExtra(res);
+          this.store.addUsage(day,1,tokens,0,extra);
+          this.store.addUsageEvent({ts:this.clock.now(),source:"companion",model,totalTokens:tokens,...extra});
+          return res.text;
+        },async()=>await this.verifiedPair()&&!this.queue.isBusy()&&!this.reviewBusy,()=>this.clock.now());
+      }
     } catch { this.log.warn("[companion:shadow] 检查失败，稍后重试"); }
     finally { this.shadowBusy = false; }
   }
@@ -292,8 +329,15 @@ export class App {
       const c = this.companion = new Companion(this.store,binding,cfg.timezone);
       this.hub.privatePool = c.pool;
       this.hub.allowRead = id => this.privateTurn === (id === c.pool);
+      this.hub.onPrivateSendBlocked = reason => {
+        if (this.privateTurn) this.privateSendBlock ??= reason;
+      };
       this.hub.verifyRecipient = async id => {
-        if (id === c.pool) return await this.verifiedPair() && !this.store.unreadCount(id);
+        if (id === c.pool) {
+          const wake = this.activeWake;
+          return await this.verifiedPair() && wake === this.activeWake && !this.interruptedWake
+            && !this.store.unreadCount(id);
+        }
         return !this.privateTurn;
       };
       this.log.info("[companion] shadow only，已隔离 Matrix 私聊");
@@ -589,6 +633,8 @@ export class App {
     if (this.companion && toolName === "chat") {
       const a = input;
       const action = String(a?.action ?? "send").trim().toLowerCase();
+      if (this.privateTurn && (action === "send" || !action) && this.privateSendBlock)
+        return {block:true, message:"本轮发送已停止，不要再尝试。请结束本轮。"};
       if (!this.privateTurn && (action === "download" || action === "view")) {
         const id = String(action === "download" ? a.id : a.path).replace(/^图片#/, "");
         const file = this.store.findAttachment(id);
@@ -704,6 +750,7 @@ export class App {
   }
 
   async stop() {
+    this.reflectionAbort.abort();
     this.watchdog.stop();
     this.scheduler.stop();
     if (this.approvalSweepTimer) { clearInterval(this.approvalSweepTimer as any); this.approvalSweepTimer = null; }
@@ -1458,6 +1505,7 @@ export class App {
     }
     this.observations = [];
     this.activeWake = w;
+    this.privateSendBlock = undefined;
     this.currentUnread = [];
     this.silenceReason = null;
     this.sendsThisTurn = 0;
@@ -1466,15 +1514,6 @@ export class App {
     this.steeredThisTurn = [];
     this.interruptedWake = false;
     try {
-      if (this.privateTurn && c) {
-        const incoming = this.store.unread(c.pool);
-        if (!incoming.length) return;
-        if (!await this.verifiedPair() || !this.store.unread(c.pool,this.o.cfg.context.maxUnreadPerPool).every(m=>c.owns(m))) {
-          this.privateEngine?.resetSession();
-          this.log.warn("[companion] 无法核实双人房间，保留未读");
-          return;
-        }
-      }
       await this.handleWakeInner(w);
     } catch (e) {
       // 真崩了（模板缺变量、适配器炸了、意料之外的 throw）：用户那边只看到「她不回我」
@@ -1503,9 +1542,16 @@ export class App {
     };
     const finish = (outcome: string, extra: Record<string, unknown> = {}) => {
       if (this.privateTurn) {
-        delete entry.read;
-        extra = {llmCalls:extra.llmCalls,tokens:extra.tokens,cost:extra.cost,timings:extra.timings};
-        delete entry.silent;
+        // 白名单只保留诊断所需的计数和时序，不记录房间、消息、重试目标或错误原文。
+        const safe = new Set(["ts","type","reasons","promptChars","imageMsgs","imageCount","sentCount","handoffIncluded"]);
+        for (const key of Object.keys(entry)) if (!safe.has(key)) delete entry[key];
+        entry.pools = [];
+        entry.plans = [];
+        extra = {
+          llmCalls: extra.llmCalls, tokens: extra.tokens, cost: extra.cost, timings: extra.timings,
+          rawTokens: extra.rawTokens, contextTokens: extra.contextTokens,
+          cacheHit: extra.cacheHit, cacheMiss: extra.cacheMiss, outTokens: extra.outTokens,
+        };
       }
       Object.assign(entry, { outcome, ms: this.clock.now() - t0 }, extra);
       this.store.addWakeLog(entry);
@@ -1515,6 +1561,15 @@ export class App {
     };
 
     if (this.store.isPaused()) return finish("skipped:paused");
+    if (this.privateTurn && this.companion) {
+      const c = this.companion;
+      if (!this.store.unreadCount(c.pool)) return;
+      if (!await this.verifiedPair() || !this.store.unread(c.pool,cfg.context.maxUnreadPerPool).every(m => c.owns(m))) {
+        this.privateEngine?.resetSession();
+        this.log.warn("[companion] 无法核实双人房间，保留未读");
+        return finish("skipped:unverified");
+      }
+    }
     // 401/403/额度这类错误重试没有意义：冷却期内直接跳过，不反复撞同一面墙
     if (this.llmBlockedUntil > t0) {
       return finish("skipped:llm-blocked", { until: new Date(this.llmBlockedUntil).toISOString(), error: this.llmBlockedReason });
@@ -1604,19 +1659,23 @@ export class App {
     const mediaMsgs = [...new Map([...unread, ...pending].map((m) => [m.seq, m])).values()]
       .sort((a, b) => a.seq - b.seq);
     const picked = pickImageEntries(mediaMsgs, cfg.media.maxImagesInContext);
-    const images = picked.map((p) => p.image);
+    const privateImages = this.privateTurn ? indexPrivateImages(picked) : undefined;
+    const images = privateImages?.images ?? picked.map((p) => p.image);
     entry.imageMsgs = mediaMsgs.filter((m) => m.media_type === "image" && m.attachment).length;
     entry.imageCount = images.length;
     if (entry.imageMsgs) this.log.info(`图片：图片消息 ${entry.imageMsgs} 条（未读 ${unread.length} / 待补 ${pending.length}），实际传入 ${entry.imageCount} 张`);
     const imageIndex = picked
       .map((p, i) => `${i + 1}. #${p.seq} 图片#${p.id}`)
       .join("\n");
-    const omitted = entry.imageMsgs - images.length;
+    const omitted = entry.imageMsgs - picked.length;
     // 上一轮被中止回滚的池：把上一轮的进度接上，别让重试从零开始再撞同一面墙
     const resumeNote = this.peekAbortNotes(involved);
     if (resumeNote) entry.abortNoteChars = resumeNote.length;
     const basePrompt = resumeNote ? `${prompt}\n\n${resumeNote}` : prompt;
-    const fullPrompt = images.length
+    const fullPrompt = privateImages && images.length
+      ? `${basePrompt}\n\n【附带图片】按编号直接看图，相同内容共用编号。\n${privateImages.index}`
+        + (omitted > 0 ? `\n另有 ${omitted} 张未附上，不推测其内容。` : "")
+      : images.length
       ? `${basePrompt}\n\n【附带图片】本轮附上 ${images.length} 张图片，按下面的顺序与上文出现的 [图片#id] 一一对应（不要当成同一张）：\n${imageIndex}`
         + (omitted > 0 ? `\n更早的 ${omitted} 张这次没有附上；需要时用 chat action=view path=图片#id 单独读回。` : "")
       : basePrompt;
@@ -1670,6 +1729,11 @@ export class App {
     // 被压住 / 适配器失败 / 风格闸拦截都返回 ok:false：不能算「已发送」，
     // 否则中止或报错时会把消息当已读，用户等半天、池子里也不再唤醒。
     const sent = res.toolCalls.filter((c) => didSend(c)).map((c) => c.args);
+    // 已发出或部分发出时绝不重放整轮。单独记录让位、核验失败和投递不确定。
+    const attempted = res.toolCalls.some(call => isChatCall(call, "send"));
+    const delivery = this.privateTurn && !sent.length && !this.interruptedWake
+      ? this.privateSendBlock ?? (attempted ? "failed" : undefined)
+      : undefined;
     this.sendsThisTurn = sent.length;
     if (this.silenceReason) entry.silent = this.silenceReason;
     entry.sentCount = sent.length;
@@ -1677,7 +1741,19 @@ export class App {
     let rolledBack = false;
     // 一条都没发出去就结束：消息不能算读过，否则用户等半天，池子里却显示已读、也不再有唤醒。
     // 报错分两类：鉴权/额度不重试（冷却 + 提示），网络/5xx 按 0/1/5 分钟退避重试；中止每池最多一次。
-    if (res.error && !sent.length) {
+    if (delivery === "unverified") {
+      // 发送前已被拦下，保留未读，等下一次核验。不能把私聊内容转投其他池。
+      // 有可能已经建单或设置日程时不能重放副作用。
+      const sideEffects = res.toolCalls.some(c => ["task", "schedule", "approval"].includes(c.name));
+      if (!sideEffects) {
+        for (const [id, cursor] of cursorsBefore) this.store.setCursor(id, cursor);
+        rolledBack = true;
+      }
+      this.privateEngine?.resetSession();
+    } else if (delivery === "uncertain" || delivery === "superseded") {
+      // 传输故障仅允许适配器用原事务重试。新消息由已有去抖唤醒接续。
+      for (const id of involved) this.llmRetries.delete(id);
+    } else if (res.error && !sent.length) {
       const cls = classifyLlmError(res.error);
       entry.errorClass = cls;
       if (cls === "retryable") {
@@ -1727,7 +1803,7 @@ export class App {
     }
     // 后台只做记忆梳理；技能和业务关系不在这里触发
     if (this.privateTurn) {
-      if (!rolledBack && !res.error && !res.aborted) {
+      if (!rolledBack && !res.error && !res.aborted && (!delivery || delivery === "superseded")) {
         this.companion!.settle(allUnread,this.observations,this.clock.now());
         if (this.observations.some(o=>o.cue==="drop")) {
           this.companion!.forget();
@@ -1755,7 +1831,11 @@ export class App {
       ...(e2eMs !== undefined ? { e2eMs } : {}),
       totalMs: Math.max(0, this.clock.now() - t0),
     };
-    finish(res.error ? "error" : res.aborted ? `aborted:${res.abortReason}` : "ok", {
+    const outcome = delivery === "superseded" ? "deferred:new-message"
+      : delivery ? `delivery:${delivery}`
+      : res.error ? "error" : res.aborted ? `aborted:${res.abortReason}` : "ok";
+    finish(outcome, {
+      ...(this.privateTurn ? {cacheHit:res.cacheHit, cacheMiss:res.cacheMiss, outTokens:res.outTokens} : {}),
       tools: res.toolCalls.map((c) => ({ name: c.name, args: c.args, result: c.result, isError: c.isError, ok: c.ok })),
       sent, assistantText: res.assistantText, llmCalls: res.llmCalls, tokens: res.tokens,
       // 折算前的原始 token 和 pi 报的美元成本：用来判断缓存到底命中没有

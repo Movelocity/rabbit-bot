@@ -22,6 +22,7 @@ for (const enabled of [false, true])
       ? new Companion(store, { bot: "@bot:test", peer: "@peer:test", room: "!room:test" }, "Asia/Shanghai")
       : null;
     let now = Date.parse("2026-12-22T10:00:00+08:00");
+    let verified = true;
     const server = await startApiServer({
       cfg,
       store,
@@ -29,6 +30,9 @@ for (const enabled of [false, true])
       token,
       companion: c
         ? {
+            canRead: async () => verified,
+            calendar: (year) => c.calendar.view(now, year),
+            changeEvent: c.calendar.change.bind(c.calendar),
             snapshot: () => c.snapshot(now),
             source: (seq) => c.read(seq, now),
           }
@@ -53,6 +57,34 @@ for (const enabled of [false, true])
       );
       return;
     }
+    const path = "companion/calendar";
+    const event = {
+      title: "远行",
+      kind: "生活",
+      start: "2027-01-01",
+      end: "2027-01-02",
+      annual: false,
+      muted: false,
+    };
+    const save = (path: string, method: string) =>
+      fetch(base + "/v1/" + path, {
+        method,
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify(event),
+      });
+    assert.equal((await save(path, "POST")).status, 200);
+    assert.equal((await save(path, "POST")).status, 400);
+    const list = await (await get(path + "?year=2027")).json();
+    const id = list.data.items.find((e: { title: string }) => e.title === event.title).id;
+    event.muted = true;
+    assert.equal((await save(path + "/" + id, "PUT")).status, 200);
+    assert.equal((await get(path + "/" + id, "DELETE")).status, 200);
+    assert.equal((await get(path + "?year=0")).status, 400);
+    assert.ok((await (await get("companion?calendar=1")).json()).data.calendar.items.length);
+    verified = false;
+    assert.equal((await get(path)).status, 403);
+    assert.equal((await save(path, "POST")).status, 403);
+    verified = true;
     const m = store.insertMessage({
       platform: "matrix",
       external_chat_id: "!room:test",

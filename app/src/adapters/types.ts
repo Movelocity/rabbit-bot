@@ -59,7 +59,8 @@ export interface IMAdapter {
   /** 开始接收消息；适配器把平台消息转换成 InboundMessage 交给 sink */
   start(sink: (m: InboundMessage) => void): Promise<void>;
   stop(): Promise<void>;
-  sendText(externalChatId: string, text: string): Promise<SendResult>;
+  /** 仅在适配器能复用幂等键且重新核验通过时允许重试。 */
+  sendText(externalChatId: string, text: string, canRetry?: () => Promise<boolean>): Promise<SendResult>;
   /** 发送图片（可选；未实现表示该平台不支持直接发图） */
   sendImage?(externalChatId: string, filePath: string, opts?: { caption?: string; mime?: string }): Promise<SendResult>;
   /** 发送表情包（如飞书 sticker file_key）；不支持的平台可抛错，上层回退为文本 */

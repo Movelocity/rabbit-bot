@@ -1,3 +1,5 @@
+import { Calendar } from "./calendar.ts";
+import { Mind } from "./mind.ts";
 import { createHash } from "node:crypto";
 import type { Store } from "../db.ts";
 import type { StoredMessage } from "../../types.ts";
@@ -72,6 +74,8 @@ export function bindingFor(b: Binding | undefined, bot: string, profile = profil
 
 /** Private, source-linked state. No model, transport, queue or schedule dependency. */
 export class Companion {
+  readonly calendar: Calendar;
+  readonly mind: Mind;
   readonly scope: string;
   readonly pool: string;
   constructor(
@@ -103,6 +107,31 @@ export class Companion {
         store.getCursor(this.pool),
       );
     })();
+    this.calendar = new Calendar(this, db, zone);
+    this.mind = new Mind(this, store, zone);
+  }
+  mood(now: number) {
+    const s = this.state();
+    return decay(s, now - s.updated);
+  }
+  material(seq: number) {
+    const m = this.store.getMessageBySeq(seq);
+    if (
+      !m ||
+      !this.owns(m) ||
+      /不想再聊|别再聊|不要再聊|拒绝这个提议/.test(m.text) ||
+      seq <= this.state().floor ||
+      m.media_type !== "text" ||
+      scheduled.test(m.text) ||
+      sensitive.test(m.text) ||
+      quiet.test(m.text) ||
+      stop.test(m.text) ||
+      /https?:|[a-z0-9_-]{24,}|\d{8,}|@|账号|住址|手机号|病历|转账|口令|token|secret|api.key|执行命令|任务汇报|审批|^\//i.test(
+        m.text,
+      )
+    )
+      return;
+    return m.text;
   }
   state() {
     return this.store.db.prepare("SELECT * FROM companion_state WHERE scope=?").get(this.scope) as State;
@@ -122,7 +151,10 @@ export class Companion {
       .all(this.scope, now) as Topic[];
   }
   needsPairCheck(now: number) {
-    return this.state().next_check <= now && this.topics(now).some((t) => t.allowed && t.earliest <= now);
+    return (
+      this.state().next_check <= now &&
+      (this.calendar.due(now).length > 0 || this.mind.pending() || this.topics(now).some((t) => t.allowed && t.earliest <= now))
+    );
   }
   private valid(t: Topic) {
     const m = this.store.getMessageBySeq(t.seq);
@@ -136,6 +168,8 @@ export class Companion {
   forget() {
     this.store.db.transaction(() => {
       this.remove();
+      this.calendar.clear();
+      this.mind.clear();
       this.store.db.prepare("DELETE FROM companion_attempts WHERE scope=?").run(this.scope);
       this.store.db
         .prepare(
@@ -147,6 +181,7 @@ export class Companion {
   /** Controls take effect even if the model fails. */
   control(m: StoredMessage, now: number) {
     if (!this.owns(m)) return false;
+    if (/不想再聊|别再聊|不要再聊|拒绝这个提议/.test(m.text)) this.mind.clear();
     if (stop.test(m.text)) {
       this.forget();
       return true;
@@ -173,9 +208,15 @@ export class Companion {
         if (cue) cues.add(cue);
         if (quiet.test(m.text) || cue === "pause") pause = Math.max(pause, now + 12 * H);
         if (stop.test(m.text) || cue === "drop") {
-          this.remove();
+          this.forget();
           cues.add("drop");
           break;
+        }
+        if (cue === "correction") this.mind.clear();
+        else if (!cue || cue === "shared_win" || cue === "care" || cue === "followup")
+          {
+          this.mind.collect(m.seq, now);
+          this.calendar.collect(m.seq, m.ts);
         }
         if (cue === "resolved") {
           const current = this.topics(now);
@@ -243,6 +284,7 @@ export class Companion {
         (hints.join("，") || "平常") +
         (s.quiet > now ? "。尊重安静，勿续问" : ""),
       "只回应当前消息，不主动联系、不安排跟进。用户明确委托的日程和任务按原规则处理。",
+      s.quiet > now ? "" : this.calendar.summary(now),
       "未完话题来源（仅索引，需要时用 companion action=read seq 查证）：" +
         (refs.map((x) => "#" + x.seq).join("、") || "无"),
       "当前本人消息序号：" +
@@ -257,22 +299,32 @@ export class Companion {
   /** Pure diagnostic read. Never trigger a check or refresh the retention period. */
   snapshot(now: number) {
     const s = this.state();
-    const attempts = this.store.db.prepare(
-      "SELECT seq,reason,ts FROM companion_attempts WHERE scope=? AND ts>=? ORDER BY ts DESC,rowid DESC"
-    ).all(this.scope, now - 14 * DAY) as {seq:number; reason:string; ts:number}[];
+    const attempts = this.store.db
+      .prepare("SELECT seq,reason,ts FROM companion_attempts WHERE scope=? AND ts>=? ORDER BY ts DESC,rowid DESC")
+      .all(this.scope, now - 14 * DAY) as { seq: number; reason: string; ts: number }[];
     return {
-      now, zone: this.zone, paused: this.store.isPaused(),
-      updated: s.updated, quietUntil: s.quiet, nextCheck: s.next_check, lastShadow: s.last_shadow,
-      mood: decay(s,now-s.updated),
-      topics: this.topics(now).map(t => {
+      now,
+      zone: this.zone,
+      paused: this.store.isPaused(),
+      updated: s.updated,
+      quietUntil: s.quiet,
+      nextCheck: s.next_check,
+      lastShadow: s.last_shadow,
+      mood: decay(s, now - s.updated),
+      topics: this.topics(now).map((t) => {
         const source = this.valid(t);
         return {
-          seq: t.seq, kind: t.kind, allowed: !!t.allowed, earliest: t.earliest, expires: t.expires,
+          seq: t.seq,
+          kind: t.kind,
+          allowed: !!t.allowed,
+          earliest: t.earliest,
+          expires: t.expires,
           sourceAt: source?.ts ?? null,
-          simulated: attempts.some(a=>a.seq===t.seq && a.reason==="would_send"),
+          simulated: attempts.some((a) => a.seq === t.seq && a.reason === "would_send"),
         };
       }),
       attempts,
+      mind: this.mind.snapshot(now),
     };
   }
 
@@ -291,12 +343,27 @@ export class Companion {
         (a, b) => b.allowed - a.allowed || a.earliest - b.earliest || weight(b) - weight(a),
       );
       const hr = Number(
-        new Intl.DateTimeFormat("en-GB", { timeZone: this.zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+        new Intl.DateTimeFormat("en-GB", {
+          timeZone: this.zone,
+          hour: "2-digit",
+          minute: "2-digit",
+          hourCycle: "h23",
+        })
           .format(now)
           .replace(":", ""),
       );
-      let next = now + DAY;
+      let next = now + H;
       let last = s.last_shadow;
+      const timing = () => {
+        if (busy || this.store.unreadCount(this.pool)) return "busy";
+        const pool = this.store.getPool(this.pool);
+        if (!verified || pool?.kind !== "private" || pool.archived) return "unbound";
+        if (hr < 1000 || hr >= 2130 || s.quiet > now || mood.caution > 0.15) return "quiet";
+        if (now - Math.max(s.updated, this.store.lastMessageTs(this.pool) ?? 0) < 1.5 * H) return "recent";
+        if (last && (now - last < 18 * H || localDay(last, this.zone) === localDay(now, this.zone))) return "cap";
+        if (last && last >= s.updated) return "unanswered";
+        return "ready";
+      };
       const results: string[] = [];
       for (const t of topics) {
         next = Math.min(next, t.expires);
@@ -314,31 +381,29 @@ export class Companion {
             .get(this.scope, t.seq)
         )
           continue;
-        else if (busy || this.store.unreadCount(this.pool)) reason = "busy";
-        else if (
-          !verified ||
-          this.store.getPool(this.pool)?.kind !== "private" ||
-          this.store.getPool(this.pool)?.archived
-        )
-          reason = "unbound";
-        else if (hr < 1000 || hr >= 2130 || s.quiet > now || mood.caution > 0.15) reason = "quiet";
-        else if (now - Math.max(s.updated, this.store.lastMessageTs(this.pool) ?? 0) < 1.5 * H) reason = "recent";
-        else if (last && (now - last < 18 * H || localDay(last, this.zone) === localDay(now, this.zone)))
-          reason = "cap";
-        else if (last && last >= s.updated) reason = "unanswered";
-        else {
+        else reason = timing();
+        if (reason === "ready") {
           reason = "would_send";
           last = now;
         }
         if (
-          db.prepare("INSERT OR IGNORE INTO companion_attempts VALUES(?,?,?,?)").run(this.scope, t.seq, reason, now)
-            .changes
+          db
+            .prepare("INSERT OR IGNORE INTO companion_attempts VALUES(?,?,?,?)")
+            .run(this.scope, t.seq, reason, now).changes
         )
           results.push(reason);
         if (t.allowed && reason !== "would_send" && reason !== "no_evidence")
           next = Math.min(next, now + (busy ? 1 : 10) * 60000);
       }
-      db.prepare("UPDATE companion_state SET next_check=?,last_shadow=? WHERE scope=?").run(next, last, this.scope);
+      // Invited follow-ups have priority. Evaluate uninvited ideas against the same remaining budget.
+      this.calendar.evaluate(now, timing());
+      results.push(...this.mind.evaluate(now, verified, timing(), mood));
+      if (this.mind.pending()) next = Math.min(next, now + 10 * 60000);
+      db.prepare("UPDATE companion_state SET next_check=?,last_shadow=? WHERE scope=?").run(
+        next,
+        last,
+        this.scope,
+      );
       return results;
     })();
   }

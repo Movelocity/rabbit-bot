@@ -1,18 +1,236 @@
+import { TimeLine, type Calendar } from "./TimeLine.tsx";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Badge,
-  Button,
-  Card,
-  CardHead,
-  CardTitle,
-  StatusText,
-  inputBaseClass,
-} from "../../components/ui.tsx";
+import { Badge, Button, Card, CardHead, CardTitle, StatusText, inputBaseClass } from "../../components/ui.tsx";
 import { useApi } from "../../lib/api-context.tsx";
 import { friendlyError } from "../../lib/format.ts";
 import { usePolling } from "../../lib/use-polling.ts";
 
+interface MindSnapshot {
+  pending: number;
+  emphasis: string;
+  topics: {
+    id: number;
+    title: string;
+    updated: number;
+    versions: {
+      version: number;
+      ts: number;
+      question: string;
+      claim: string;
+      change: string;
+      delta: string;
+      uncertainty: string;
+      proposal: string | null;
+      evidence: number[];
+      candidates: {
+        id: number;
+        kind: string;
+        reason: string | null;
+        checked: number | null;
+        timing: string | null;
+        priority: number | null;
+        status: string;
+      }[];
+    }[];
+  }[];
+  runs: { ts: number; mode: string; outcome: string; n: number }[];
+  days: {
+    day: string;
+    inputs: number;
+    calls: number;
+    empty: number;
+    accepted: number;
+    duplicate: number;
+    failed: number;
+    candidates: number;
+    checks: number;
+    mistimed: number;
+    blocked: number;
+  }[];
+}
+const labels: Record<string, string> = {
+  accepted: "新观点",
+  running: "反思中",
+  empty: "无新增",
+  failed: "调用或格式异常",
+  interrupted: "进程中断",
+  cleared: "已清理",
+  duplicate: "重复或增量不足",
+  stale: "上下文已变化",
+  observation: "发现",
+  counterexample: "反例",
+  scope: "修正范围",
+  prediction: "预测",
+  experiment: "实验",
+  policy_blocked: "无主动联系许可",
+  unbound: "绑定未核实",
+  superseded: "已被新版替代",
+  shelved: "已搁置",
+  challenge: "反例",
+  insight: "观点",
+  proposal: "讨论提议",
+  care: "关注牵挂",
+  discovery: "分享发现",
+  caution: "减少追问",
+  neutral: "平常",
+};
+function MindPanel({ mind, time }: { mind: MindSnapshot; time: (ts: number) => string }) {
+  const last = mind.runs[0];
+  return (
+    <Card className="min-w-0">
+      <CardHead>
+        <CardTitle>最近在想什么</CardTitle>
+        <Badge>{mind.topics.length} / 5 个兴趣</Badge>
+      </CardHead>
+      <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-xs text-muted">
+        <span>{last ? "上次反思 " + time(last.ts) + " · " + labels[last.outcome] : "等待首次反思"}</span>
+        <span>{mind.pending} 条待整理</span>
+        <span>当前倾向 · {labels[mind.emphasis]}</span>
+      </div>
+      {!mind.topics.length && (
+        <div className="py-6 text-center text-sm text-muted">
+          暂无可展示的观点。有效私聊材料会在空闲时整理，每天最多两次。
+        </div>
+      )}
+      <div className="divide-y divide-border">
+        {mind.topics.map((t) => (
+          <section key={t.id} className="py-4 wrap-anywhere">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold">{t.title}</h3>
+              <span className="text-xs text-muted">{time(t.updated)}</span>
+            </div>
+            {t.versions.map((v, i) => {
+              const body = (
+                <div className="mt-2 space-y-2 text-sm leading-relaxed">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge>
+                      v{v.version} · {labels[v.change]}
+                    </Badge>
+                    <span className="text-muted">{v.question}</span>
+                  </div>
+                  <p>{v.claim}</p>
+                  <p>
+                    <span className="text-muted">新进展　</span>
+                    {v.delta}
+                  </p>
+                  <p>
+                    <span className="text-muted">待验证　</span>
+                    {v.uncertainty}
+                  </p>
+                  {v.proposal && (
+                    <div className="rounded-lg bg-surface2 px-3 py-2">
+                      <div className="mb-1 text-xs font-medium text-accent-ink">想和你讨论 · 仅预览</div>
+                      {v.proposal}
+                    </div>
+                  )}
+                  <div className="grid gap-1 text-xs text-muted">
+                    {v.candidates.map((c) => (
+                      <div key={c.id} className="flex flex-wrap gap-x-2">
+                        <span>
+                          #{c.id} {labels[c.kind]}
+                        </span>
+                        <span>
+                          {c.status !== "preview" ? labels[c.status] : c.reason ? labels[c.reason] : "等待评估"}
+                        </span>
+                        {c.priority && <span>候选顺位 {c.priority}</span>}
+                        {c.timing && <span>{c.timing === "ready" ? "时机合适" : reasons[c.timing]}</span>}
+                        <span>{c.checked ? time(c.checked) : ""}</span>
+                        <span>未发送</span>
+                      </div>
+                    ))}
+                  </div>
+                  <details className="text-xs">
+                    <summary className="cursor-pointer text-accent-ink">{v.evidence.length} 条依据</summary>
+                    {v.evidence.map((seq) => (
+                      <div key={seq}>
+                        #{seq}　<Source seq={seq} />
+                      </div>
+                    ))}
+                  </details>
+                </div>
+              );
+              return i === 0 ? (
+                <div key={v.version}>{body}</div>
+              ) : (
+                <details key={v.version} className="mt-3">
+                  <summary className="cursor-pointer text-xs text-muted">
+                    历史观点 v{v.version} · {time(v.ts)}
+                  </summary>
+                  {body}
+                </details>
+              );
+            })}
+          </section>
+        ))}
+      </div>
+      <details className="border-t border-border pt-3 text-xs">
+        <summary className="cursor-pointer font-medium">反思与候选统计 · 近 14 天</summary>
+        <p className="mt-2 text-muted">来源按每次输入计数。观点和提议分别评估，均不占用模拟发送额度。</p>
+        <div className="overflow-x-auto">
+          <table className="mt-2 w-full whitespace-nowrap text-right tabular-nums">
+            <thead>
+              <tr>
+                {[
+                  "日期",
+                  "来源",
+                  "调用",
+                  "空结果",
+                  "新版本",
+                  "淘汰",
+                  "异常",
+                  "候选",
+                  "检查",
+                  "时机不合",
+                  "权限拦截",
+                ].map((x) => (
+                  <th key={x} className="p-2 font-medium">
+                    {x}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {mind.days.map((d) => (
+                <tr key={d.day}>
+                  {[
+                    d.day,
+                    d.inputs,
+                    d.calls,
+                    d.empty,
+                    d.accepted,
+                    d.duplicate,
+                    d.failed,
+                    d.candidates,
+                    d.checks,
+                    d.mistimed,
+                    d.blocked,
+                  ].map((n, i) => (
+                    <td key={i} className="p-2">
+                      {n}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {mind.runs.map((r) => (
+          <div key={r.ts} className="mt-2 flex flex-wrap gap-3 text-muted">
+            <span>{time(r.ts)}</span>
+            <span>{r.mode === "fresh" ? "新材料" : "空窗复核"}</span>
+            <span>{r.n} 条依据</span>
+            <span>{labels[r.outcome]}</span>
+          </div>
+        ))}
+        {!last && <p className="py-3 text-muted">暂无反思记录</p>}
+      </details>
+    </Card>
+  );
+}
+
 interface Snapshot {
+  calendar?: Calendar;
+  mind?: MindSnapshot;
   now: number;
   zone: string;
   paused: boolean;
@@ -105,7 +323,7 @@ export function CompanionView({ reloadSignal }: { reloadSignal: number }) {
     const v = ++version.current;
     setLoading(true);
     try {
-      const result = await request<Snapshot>("/v1/companion");
+      const result = await request<Snapshot>("/v1/companion?calendar=1");
       if (v === version.current) {
         setData(result);
         setError("");
@@ -143,9 +361,7 @@ export function CompanionView({ reloadSignal }: { reloadSignal: number }) {
     hourCycle: "h23",
   });
   const time = (ts: number) => (ts ? fmt.format(ts) : "—");
-  const rows = data.attempts.filter(
-    (a) => (!filter || a.reason === filter) && (!seq || String(a.seq) === seq),
-  );
+  const rows = data.attempts.filter((a) => (!filter || a.reason === filter) && (!seq || String(a.seq) === seq));
   const count = data.attempts.filter((a) => a.reason === "would_send").length;
   return (
     <div className="space-y-3.5 text-sm">
@@ -160,6 +376,7 @@ export function CompanionView({ reloadSignal }: { reloadSignal: number }) {
           </Button>
         </div>
       </div>
+      {data.calendar && <TimeLine current={data.calendar} load={load} Source={Source} reasons={reasons} />}
       <Card>
         <CardHead>
           <CardTitle>当前情绪</CardTitle>
@@ -183,9 +400,7 @@ export function CompanionView({ reloadSignal }: { reloadSignal: number }) {
                     strokeWidth="1.7"
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    className={
-                      key === "joy" ? "text-amber" : key === "concern" ? "text-rose" : "text-accent-ink"
-                    }
+                    className={key === "joy" ? "text-amber" : key === "concern" ? "text-rose" : "text-accent-ink"}
                   >
                     <path d={path} />
                   </svg>
@@ -195,10 +410,7 @@ export function CompanionView({ reloadSignal }: { reloadSignal: number }) {
                   </span>
                 </div>
                 <div className="mt-2 h-2 overflow-hidden rounded-full bg-surface3">
-                  <div
-                    className={"h-full rounded-full transition-all " + tone}
-                    style={{ width: value + "%" }}
-                  />
+                  <div className={"h-full rounded-full transition-all " + tone} style={{ width: value + "%" }} />
                 </div>
                 <div className="mt-2 text-xs text-muted">半衰期 {half} 小时</div>
               </div>
@@ -270,6 +482,7 @@ export function CompanionView({ reloadSignal }: { reloadSignal: number }) {
           </dl>
         </Card>
       </div>
+      {data.mind && <MindPanel mind={data.mind} time={time} />}
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -310,9 +523,7 @@ export function CompanionView({ reloadSignal }: { reloadSignal: number }) {
         </div>
         {rows.length === 0 ? (
           <p className="mt-4 border-t border-border py-6 text-center text-sm text-muted">
-            {filter || seq
-              ? "没有符合筛选条件的记录"
-              : "暂无决策记录。候选话题进入评估后，结果会显示在这里。"}
+            {filter || seq ? "没有符合筛选条件的记录" : "暂无决策记录。候选话题进入评估后，结果会显示在这里。"}
           </p>
         ) : (
           <div className="mt-4 divide-y divide-border border-t border-border">
@@ -336,9 +547,7 @@ export function CompanionView({ reloadSignal }: { reloadSignal: number }) {
                 <Badge variant={a.reason === "would_send" ? "done" : "default"}>
                   {a.reason === "would_send" ? "模拟发出" : "跳过"}
                 </Badge>
-                <span>
-                  {a.reason === "would_send" ? "符合主动联系条件" : (reasons[a.reason] ?? a.reason)}
-                </span>
+                <span>{a.reason === "would_send" ? "符合主动联系条件" : (reasons[a.reason] ?? a.reason)}</span>
                 <code className="ml-auto text-xs text-muted">{a.reason}</code>
               </div>
             ))}

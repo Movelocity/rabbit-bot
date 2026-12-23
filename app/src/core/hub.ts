@@ -62,6 +62,7 @@ export class Hub {
   privatePool?: string;
   allowRead?: (pool: string) => boolean;
   verifyRecipient?: (pool: string) => Promise<boolean>;
+  onPrivateSendBlocked?: (reason: "superseded" | "unverified" | "uncertain") => void;
   private adapters = new Map<string, IMAdapter>();
   private inbound = new Map<string, HubInboundStats>();
   /** 投递节奏的基准：上一条发出的时刻和可见字数（见 core/pacing.ts） */
@@ -368,8 +369,18 @@ export class Hub {
       }
     }
 
-    if (this.verifyRecipient && !await this.verifyRecipient(pool.pool_id))
-      return {ok:false,error:"当前私聊绑定无效",sentParts:[],newMessages:[]};
+    const privateChat = pool.pool_id === this.privatePool;
+    // 私聊补充消息只由下一次核验后的唤醒消费。成员查询期间也可能有新消息到达。
+    const pending = () => privateChat && this.store.unreadCount(pool.pool_id) > 0;
+    const verified = !pending() && (!this.verifyRecipient || await this.verifyRecipient(pool.pool_id));
+    if (pending()) {
+      this.onPrivateSendBlocked?.("superseded");
+      return { ok:false, error:"有新消息，旧回复已暂停。结束本轮，系统会合并处理，不要重发。", sentParts:[], newMessages:[] };
+    }
+    if (!verified) {
+      if (privateChat) this.onPrivateSendBlocked?.("unverified");
+      return { ok:false, error:"无法核实私聊接收人，结束本轮，不要重发。", sentParts:[], newMessages:[] };
+    }
     // 出站审核：这里只把预览发到审批聊天，目标聊天一个字都还没收到。
     // 主人贴 OK 后 gate 会再调一次 send({ reviewed: true }) 真正发送。
     if (!opts.internal && !opts.reviewed && this.review?.shouldReview(pool.pool_id)) {
@@ -405,7 +416,8 @@ export class Hub {
         const r = await adapter.sendRich(pool.external_id, chunk);
         parts.push({ kind: "text", content: asText, msgId: r.msgId, confirmed: false });
       } else {
-        const r = await adapter.sendText(pool.external_id, asText);
+        const r = await adapter.sendText(pool.external_id, asText, privateChat ? async () =>
+          !pending() && !!await this.verifyRecipient?.(pool.pool_id) && !pending() : undefined);
         parts.push({ kind: "text", content: asText, msgId: r.msgId, confirmed: false });
       }
     };
@@ -421,6 +433,7 @@ export class Hub {
       }
       await flush();
     } catch (e) {
+      if (privateChat) this.onPrivateSendBlocked?.("uncertain");
       this.log.error(`发送失败 ${pool.pool_id}`, e);
       return { ok: false, error: (e as Error).message, sentParts: parts, newMessages: opts.internal || opts.reviewed || opts.direct ? [] : this.takeUnread(undefined, { excludeTask: true }) };
     }
@@ -430,7 +443,8 @@ export class Hub {
       this.lastSendLen = visibleLen(content);
     }
 
-    const confirmWaitMs = Math.max(0, this.cfg.send.confirmWaitMs);
+    // Matrix 返回 event_id 即确认。隔离私聊不会借等待窗口消费后续消息。
+    const confirmWaitMs = privateChat && adapter.platform === "matrix" ? 0 : Math.max(0, this.cfg.send.confirmWaitMs);
     if (confirmWaitMs > 0) await sleep(confirmWaitMs);
     let lastSeq = 0;
     for (const p of parts) {
