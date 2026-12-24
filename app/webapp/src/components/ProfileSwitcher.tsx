@@ -114,7 +114,7 @@ export function ProfileSwitcher() {
           aria-expanded={open}
           aria-haspopup="menu"
           title="切换或新建 Profile"
-          className="flex h-[30px] items-center gap-1.5 rounded-[9px] border border-border bg-surface px-2.5 text-[12.5px] font-medium text-text transition hover:border-line-strong hover:bg-surface2"
+          className="flex h-[26px] max-md:h-[30px] items-center gap-1.5 rounded-[7px] border border-border bg-surface px-2.5 text-[12.5px] font-medium text-text transition hover:border-line-strong hover:bg-surface2"
         >
           <span className="size-1.5 flex-none rounded-full bg-ok" />
           <span className="max-w-[120px] truncate">{currentLabel}</span>

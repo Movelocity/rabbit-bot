@@ -16,14 +16,14 @@ import type {
 } from "../lib/types.ts";
 import { StatusText } from "../components/ui.tsx";
 
-const STATUS_LABEL: Record<string, string> = {
-  pending_approval: "待审批",
-  pending: "排队中",
-  running: "执行中",
-  blocked: "已阻塞",
-  done: "已完成",
-  failed: "失败",
-  cancelled: "已取消",
+const TASK_STATE: Record<TaskView["status"], { label: string; tone: string; path: string }> = {
+  pending_approval: { label: "待审批", tone: "bg-amber-soft text-amber", path: "M4 2h10v14H4z M6.5 9l2 2 3-4" },
+  pending: { label: "排队中", tone: "bg-surface2 text-muted", path: "M3 3h12M3 9h9M3 15h6" },
+  running: { label: "执行中", tone: "bg-accent-soft text-accent", path: "M5 3l9 6-9 6z" },
+  blocked: { label: "已阻塞", tone: "bg-amber-soft text-amber", path: "M6 4v10M12 4v10" },
+  done: { label: "已完成", tone: "bg-ok-soft text-ok", path: "M3 9l4 4 8-8" },
+  failed: { label: "失败", tone: "bg-rose-soft text-rose", path: "M4 4l10 10M14 4 4 14" },
+  cancelled: { label: "已取消", tone: "bg-surface2 text-muted", path: "M3 9h12" },
 };
 
 interface OverviewData {
@@ -149,7 +149,7 @@ export function OverviewPage({ reloadSignal }: { reloadSignal: number }) {
   );
 
   const nowItems = useMemo(() => {
-    const out: { text: string; meta: string; active?: boolean }[] = [];
+    const out: { text: string; meta: string; time?: string; active?: boolean }[] = [];
     for (const adapter of data?.adapters.adapters ?? []) {
       const name = platformLabel(adapter.platform);
       if (adapter.state === "reconnecting" || adapter.state === "stopped") {
@@ -173,7 +173,8 @@ export function OverviewPage({ reloadSignal }: { reloadSignal: number }) {
         : `唤醒 · ${w.outcome}`;
       out.push({
         text: summary,
-        meta: `${poolName} · ${shortTime(Date.parse(w.ts))}`,
+        meta: poolName,
+        time: shortTime(Date.parse(w.ts)),
         active: out.length === 0,
       });
     }
@@ -206,13 +207,13 @@ export function OverviewPage({ reloadSignal }: { reloadSignal: number }) {
 
   return (
     <div className="h-full overflow-y-auto max-[1000px]:overflow-y-auto">
-      <div className="mx-auto grid h-full max-w-[1180px] grid-cols-[minmax(0,1fr)_316px] items-stretch gap-[22px] p-6 max-[1000px]:h-auto max-[1000px]:grid-cols-1 max-[1000px]:p-4">
+      <div className="mx-auto grid h-full max-w-[1180px] grid-cols-[minmax(0,1fr)_316px] items-stretch gap-4 p-5 max-[1000px]:h-auto max-[1000px]:grid-cols-1 max-[1000px]:p-3">
         {/* Left Main Stream Card */}
-        <section className="flex min-h-0 flex-col overflow-hidden rounded-[16px] border border-border bg-surface px-6 pt-[22px] shadow-[var(--rb-inset),var(--rb-shadow)] max-[1000px]:overflow-visible">
+        <section className="flex min-h-0 flex-col overflow-hidden rounded-[16px] border border-border bg-surface px-5 pt-5 max-sm:px-3 max-sm:pt-3 shadow-[var(--rb-inset),var(--rb-shadow)] max-[1000px]:overflow-visible">
           {status.error ? <StatusText text={status.text} error /> : null}
 
-          <div className="mb-2 flex items-center justify-between gap-4">
-            <h1 className="rb-display m-0 text-[26px] font-semibold leading-[1.15]">今日</h1>
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-4">
+            <h1 className="rb-display m-0 text-[22px] font-semibold leading-[1.15]">今日</h1>
             <div className="flex items-center gap-2">
               <span className="flex items-baseline gap-1.5 rounded-[9px] border border-border bg-surface2 px-2.5 py-1 text-[12.5px] text-faint">
                 <b className="text-[13.5px] font-semibold tabular-nums text-text">{num(inFlightCount)}</b>
@@ -254,7 +255,7 @@ export function OverviewPage({ reloadSignal }: { reloadSignal: number }) {
                         type="button"
                         aria-expanded={isOpen}
                         onClick={() => setExpandedKey(isOpen ? null : k)}
-                        className="grid w-full grid-cols-[34px_minmax(0,1fr)_auto] items-center gap-3 rounded-[12px] p-3 text-left"
+                        className="grid w-full grid-cols-[34px_minmax(0,1fr)_auto] items-center gap-3 rounded-[12px] px-2 py-2.5 text-left max-sm:gap-2 max-sm:px-1"
                       >
                         <span className="relative grid size-[34px] place-items-center rounded-[11px] border border-amber/30 bg-amber-soft text-amber">
                           <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="size-4">
@@ -351,8 +352,7 @@ export function OverviewPage({ reloadSignal }: { reloadSignal: number }) {
                 {recentTasks.map((task) => {
                   const k = `task-${task.id}`;
                   const isOpen = expandedKey === k;
-                  const isRun = task.status === "running";
-                  const isAppr = task.status === "pending_approval" || task.status === "blocked";
+                  const state = TASK_STATE[task.status] ?? { label: task.status, tone: "bg-surface2 text-muted", path: "M3 9h12" };
                   const isDone = task.status === "done";
                   return (
                     <li
@@ -366,28 +366,12 @@ export function OverviewPage({ reloadSignal }: { reloadSignal: number }) {
                         type="button"
                         aria-expanded={isOpen}
                         onClick={() => setExpandedKey(isOpen ? null : k)}
-                        className="grid w-full grid-cols-[34px_minmax(0,1fr)_auto] items-center gap-3 rounded-[12px] p-3 text-left"
+                        className="grid w-full grid-cols-[34px_minmax(0,1fr)_auto] items-center gap-3 rounded-[12px] px-2 py-2.5 text-left max-sm:gap-2 max-sm:px-1"
                       >
-                        <span
-                          className={cx(
-                            "grid size-[34px] place-items-center rounded-[11px] border",
-                            isRun
-                              ? "border-accent/30 bg-accent-soft text-accent"
-                              : isAppr
-                                ? "border-amber/30 bg-amber-soft text-amber"
-                                : "border-border bg-surface2 text-faint",
-                          )}
-                        >
-                          {isDone ? (
-                            <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="size-4">
-                              <path d="M5 9.5l3 3 5-6" />
-                            </svg>
-                          ) : (
-                            <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="size-4">
-                              <circle cx="9" cy="9" r="6.5" />
-                              <path d="M9 5.5V9l2.5 1.5" />
-                            </svg>
-                          )}
+                        <span className={cx("grid size-[34px] place-items-center rounded-[11px]", state.tone)}>
+                          <svg aria-hidden="true" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="size-4">
+                            <path d={state.path} />
+                          </svg>
                         </span>
                         <span className="min-w-0">
                           <span
@@ -399,20 +383,8 @@ export function OverviewPage({ reloadSignal }: { reloadSignal: number }) {
                             {task.name || task.goal}
                           </span>
                           <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] text-faint">
-                            <span
-                              className={cx(
-                                "inline-flex items-center gap-1 rounded-[6px] px-1.5 py-px text-[11px] font-semibold",
-                                isRun
-                                  ? "bg-accent-soft text-accent"
-                                  : isAppr
-                                    ? "bg-amber-soft text-amber"
-                                    : "border border-border text-faint",
-                              )}
-                            >
-                              {isRun ? (
-                                <span className="inline-block size-2.5 animate-spin rounded-full border-[1.5px] border-accent/25 border-t-accent" />
-                              ) : null}
-                              {STATUS_LABEL[task.status] ?? task.status}
+                            <span className={cx("rounded-md px-1.5 py-px text-[11px] font-medium", state.tone)}>
+                              {state.label}
                             </span>
                             <span className="font-mono text-[11px]">#{task.id}</span>
                             <span>·</span>
@@ -483,7 +455,7 @@ export function OverviewPage({ reloadSignal }: { reloadSignal: number }) {
 
           {/* Bottom Schedule Bar */}
           <div className="mt-1 flex flex-none flex-wrap items-center gap-3 border-t border-border py-3.5">
-            <span className="text-[11.5px] font-semibold uppercase tracking-[0.07em] text-faint">
+            <span className="text-[13px] font-semibold text-text">
               日程
             </span>
             <div className="flex flex-wrap gap-2">
@@ -532,47 +504,35 @@ export function OverviewPage({ reloadSignal }: { reloadSignal: number }) {
         <aside className="rb-thin-scroll flex min-h-0 flex-col gap-3.5 overflow-y-auto max-[1000px]:overflow-visible">
           {/* 1. Pending Approvals Card */}
           <div className="rounded-[16px] border border-border bg-surface p-4 shadow-[var(--rb-inset),var(--rb-shadow)]">
-            <div className="mb-2.5 inline-flex items-center gap-2 text-[11.5px] font-semibold uppercase tracking-[0.07em] text-muted">
-              <span
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-[13px] font-semibold">
+                <span className={cx("size-2 rounded-full", pendingApprovals.length ? "bg-amber" : "bg-ok")} />
+                待决审批
+                <span className="tabular-nums text-muted">{num(pendingApprovals.length)}</span>
+              </h2>
+              <button
+                type="button"
+                onClick={() =>
+                  navigate({
+                    tab: "settings",
+                    view: pendingApprovals.length ? "approvals" : "reads",
+                  })
+                }
                 className={cx(
-                  "size-1.5 rounded-full",
+                  "rounded-lg px-2 py-1 text-xs font-medium transition",
                   pendingApprovals.length
-                    ? "bg-amber shadow-[0_0_0_3px_var(--rb-amber-soft)]"
-                    : "bg-faint shadow-[0_0_0_3px_var(--rb-surface-2)]",
+                    ? "bg-text text-bg hover:opacity-85"
+                    : "border border-border bg-surface2 text-muted hover:text-text",
                 )}
-              />
-              待决审批
+              >
+                {pendingApprovals.length ? "审批台 →" : "白名单与记录 →"}
+              </button>
             </div>
-            <div className="text-[40px] font-semibold leading-none tracking-tight tabular-nums text-text">
-              {num(pendingApprovals.length)}
-            </div>
-            <p className="mt-1.5 text-[12.5px] text-muted">
-              {pendingApprovals.length
-                ? `有 ${pendingApprovals.length} 项操作等待决定`
-                : "没有待决事项，一切静默"}
-            </p>
-            <button
-              type="button"
-              onClick={() =>
-                navigate({
-                  tab: "settings",
-                  view: pendingApprovals.length ? "approvals" : "reads",
-                })
-              }
-              className={cx(
-                "mt-3.5 inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[12.5px] font-medium transition",
-                pendingApprovals.length
-                  ? "bg-text text-bg hover:opacity-85"
-                  : "border border-border bg-surface2 text-muted hover:text-text",
-              )}
-            >
-              {pendingApprovals.length ? "审批台 →" : "白名单与记录 →"}
-            </button>
           </div>
 
           {/* 2. Now / Recent Wakes Card */}
           <div className="rounded-[16px] border border-border bg-surface p-4 shadow-[var(--rb-inset),var(--rb-shadow)]">
-            <div className="mb-2.5 text-[11.5px] font-semibold uppercase tracking-[0.07em] text-faint">
+            <div className="mb-2.5 text-[13px] font-semibold text-text">
               此刻
             </div>
             <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
@@ -586,9 +546,12 @@ export function OverviewPage({ reloadSignal }: { reloadSignal: number }) {
                         : "bg-faint shadow-[0_0_0_3px_var(--rb-surface-2)]",
                     )}
                   />
-                  <div className="min-w-0">
-                    <p className="m-0 truncate text-[13px] leading-snug text-muted">{item.text}</p>
-                    <span className="mt-0.5 block text-[11.5px] text-faint">{item.meta}</span>
+                  <div className="min-w-0 flex-1">
+                    <p title={item.text} className="m-0 truncate text-[13px] leading-snug text-muted">{item.text}</p>
+                    <div className="mt-1 flex items-center gap-2 text-[12px] text-faint">
+                      <span className={item.time ? "truncate" : "wrap-anywhere"} title={item.meta}>{item.meta}</span>
+                      {item.time && <span className="ml-auto shrink-0 tabular-nums">{item.time}</span>}
+                    </div>
                   </div>
                 </li>
               ))}
@@ -598,7 +561,7 @@ export function OverviewPage({ reloadSignal }: { reloadSignal: number }) {
           {/* 3. Usage & System Card */}
           <div className="rounded-[16px] border border-border bg-surface p-4 shadow-[var(--rb-inset),var(--rb-shadow)]">
             <div className="mb-2.5 flex items-center justify-between">
-              <span className="text-[11.5px] font-semibold uppercase tracking-[0.07em] text-faint">
+              <span className="text-[13px] font-semibold text-text">
                 用量
               </span>
               <button

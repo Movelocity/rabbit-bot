@@ -14,7 +14,7 @@ export function SideNav({
     <nav
       aria-label={ariaLabel}
       className={cx(
-        "rb-thin-scroll flex w-[228px] flex-none flex-col gap-0.5 overflow-y-auto border-r border-border bg-surface px-2 py-3",
+        "rb-thin-scroll flex w-[228px] flex-none flex-col gap-0.5 overflow-y-auto border-r border-border bg-bg px-2.5 py-3",
         "max-[820px]:w-full max-[820px]:flex-row max-[820px]:overflow-x-auto max-[820px]:border-b max-[820px]:border-r-0 max-[820px]:py-2",
         className,
       )}
@@ -48,11 +48,11 @@ export function SideNavItem({
       aria-current={active ? "page" : undefined}
       onClick={onClick}
       className={cx(
-        "flex w-full min-w-0 items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] outline-none transition",
+        "flex w-full min-w-0 items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[13px] outline-none transition",
         "focus-visible:ring-2 focus-visible:ring-accent/35 max-[820px]:w-auto max-[820px]:flex-none",
         active
-          ? "bg-accent-soft font-semibold text-accent-ink"
-          : "text-muted hover:bg-surface2 hover:text-text",
+          ? "bg-surface font-semibold text-text shadow-[var(--rb-shadow)] ring-1 ring-border"
+          : "text-muted hover:bg-surface3 hover:text-text",
       )}
     >
       {icon !== undefined ? (
@@ -61,7 +61,7 @@ export function SideNavItem({
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {alert ? (
         <span
-          className="flex-none rounded-full bg-amber px-1.5 text-[10px] font-bold leading-[16px] text-white"
+          className="flex-none rounded-full bg-amber-soft px-1.5 text-[11px] font-bold leading-[16px] text-amber"
           title="待审批"
         >
           {alert}
@@ -90,7 +90,7 @@ export function SideNavGroup({
   children: ReactNode;
 }) {
   const headingClass =
-    "mb-1 mt-3 flex w-full items-center gap-1.5 rounded-[6px] px-2.5 text-left text-[10px] font-bold uppercase tracking-[0.1em] text-faint max-[820px]:hidden";
+    "mb-1 mt-3 flex w-full items-center gap-1.5 rounded-[6px] px-2.5 text-left text-[11px] font-semibold tracking-wide text-faint max-[820px]:hidden";
 
   return (
     <div className="flex flex-col gap-0.5 max-[820px]:contents">

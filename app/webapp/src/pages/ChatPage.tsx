@@ -1227,7 +1227,7 @@ export function ChatPage({
                           className={cx(
                             "grid size-6 flex-none place-items-center rounded-[7px] border text-[11px] font-bold",
                             m.from_self
-                              ? "border-transparent bg-accent text-white"
+                              ? "border-transparent bg-accent text-accent-fg"
                               : "border-border bg-surface3 text-muted",
                             grouped && "opacity-0",
                           )}

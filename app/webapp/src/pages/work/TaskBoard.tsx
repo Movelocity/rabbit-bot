@@ -148,7 +148,7 @@ export function TaskBoard({
 
   const cardClass = (id: number) =>
     cx(
-      "mb-1.5 block w-full rounded-[10px] border bg-surface p-2.5 text-left transition hover:-translate-y-px hover:border-accent/45 hover:shadow-[var(--rb-shadow)]",
+      "mb-2 block w-full rounded-[10px] border bg-surface p-3 text-left transition-colors hover:border-accent/45 hover:shadow-[var(--rb-shadow)]",
       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35",
       id === activeTaskId ? "border-accent shadow-[0_0_0_3px_var(--rb-accent-soft)]" : "border-border",
     );
@@ -156,20 +156,17 @@ export function TaskBoard({
   return (
     <div className={fillHeight && viewMode === "board" ? "flex min-h-0 flex-1 flex-col max-[820px]:block" : undefined}>
       <div className="mb-3 flex flex-none flex-wrap items-center gap-2">
-        <div className="inline-flex flex-wrap rounded-full border border-border bg-surface p-0.5" role="group" aria-label="状态筛选">
+        <div className="rb-segments flex-wrap" role="group" aria-label="状态筛选">
           {[{ key: "" as const, title: "全部", dot: "", n: matched.length }, ...STATUS_GROUPS.map((g) => ({ key: g.key, title: g.title, dot: g.dot, n: counts[g.key] }))].map(
             (item) => (
               <button
                 key={item.key || "all"}
                 type="button"
                 aria-pressed={group === item.key}
-                className={cx(
-                  "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs outline-none transition focus-visible:ring-2 focus-visible:ring-accent/35",
-                  group === item.key ? "bg-accent font-semibold text-[color:var(--rb-surface)]" : "text-muted hover:text-text",
-                )}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs"
                 onClick={() => setGroup(item.key)}
               >
-                {item.dot ? <span className={cx("size-1.5 rounded-full", group === item.key ? "bg-current" : item.dot)} /> : null}
+                {item.dot ? <span className={cx("size-1.5 rounded-full", item.dot)} /> : null}
                 {item.title}
                 <span className="tabular-nums opacity-75">{item.n}</span>
               </button>
@@ -207,16 +204,12 @@ export function TaskBoard({
           ]}
         />
 
-        <div className="inline-flex rounded-[8px] border border-border bg-surface2 p-0.5" role="group" aria-label="视图">
+        <div className="rb-segments" role="group" aria-label="视图">
           {(["board", "list"] as const).map((mode) => (
             <button
               key={mode}
               type="button"
-              className={
-                viewMode === mode
-                  ? "rounded-[6px] bg-surface px-2.5 py-1 text-[11.5px] font-semibold text-accent-ink shadow-sm"
-                  : "rounded-[6px] px-2.5 py-1 text-[11.5px] text-muted hover:text-text"
-              }
+              className="px-2.5 py-1.5 text-xs"
               aria-pressed={viewMode === mode}
               onClick={() => setViewMode(mode)}
             >
@@ -260,12 +253,12 @@ export function TaskBoard({
                     </span>
                   ) : null}
                 </div>
-                <div className="line-clamp-2 text-[12.5px] font-medium leading-snug">{t.name || t.goal || "（无目标）"}</div>
+                <div className="line-clamp-2 text-[13px] font-medium leading-snug">{t.name || t.goal || "（无目标）"}</div>
                 {t.name && t.goal ? (
-                  <div className="mt-0.5 line-clamp-1 text-[11px] text-muted">{t.goal}</div>
+                  <div className="mt-1 line-clamp-1 text-[12px] text-muted">{t.goal}</div>
                 ) : null}
                 {noteSummary(t.note) && (g.key === "blocked" || g.key === "running") ? (
-                  <div className="mt-1.5 truncate border-t border-dashed border-border pt-1.5 text-[10.5px] text-muted">
+                  <div className="mt-2 truncate border-t border-border pt-2 text-[11px] text-muted">
                     {noteSummary(t.note)}
                   </div>
                 ) : null}
@@ -282,10 +275,10 @@ export function TaskBoard({
                     : "min-h-[120px]",
                 )}
               >
-                <div className="flex flex-none items-center gap-2 px-1 pb-2 pt-0.5 text-[11.5px] font-bold text-muted">
+                <div className="flex flex-none items-center gap-2 px-1 pb-2 pt-0.5 text-[13px] font-semibold text-text">
                   <span className={cx("size-2 rounded-full", g.dot)} />
                   {g.title}
-                  <span className="ml-auto font-mono text-[10px] font-normal text-faint">{list.length}</span>
+                  <span className="ml-auto text-[12px] font-medium tabular-nums text-faint">{list.length}</span>
                 </div>
                 <div
                   className={

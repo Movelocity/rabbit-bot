@@ -13,7 +13,7 @@ import { friendlyError } from "./lib/format.ts";
 import { applyTheme, readStoredTheme, storeTheme, systemTheme, type ThemeMode } from "./lib/theme.ts";
 import { RouteProvider, useRoute } from "./lib/use-route.tsx";
 import type { Route, Tab } from "./lib/router.ts";
-import { cx } from "./lib/cx.ts";
+import { NavIcon } from "./components/NavIcon.tsx";
 import { SchedulerTickStatus } from "./components/SchedulerTickStatus.tsx";
 import { FeishuStatus } from "./components/FeishuStatus.tsx";
 import { ApiStatus } from "./components/ApiStatus.tsx";
@@ -166,7 +166,7 @@ function AppShell() {
   return (
     <ApiProvider token={token} onUnauthorized={handleUnauthorized}>
       <div className="flex h-dvh w-full flex-col overflow-hidden bg-bg text-text">
-        <header className="z-30 grid h-[58px] w-full min-w-0 flex-none grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-border bg-surface/85 px-4 backdrop-blur-md max-md:flex max-md:h-auto max-md:flex-wrap max-md:gap-2 max-md:px-3 max-md:py-2">
+        <header className="z-30 grid h-[48px] w-full min-w-0 flex-none grid-cols-[1fr_auto_minmax(max-content,1fr)] items-center gap-3 border-b border-border bg-surface/85 px-4 backdrop-blur-md max-md:flex max-md:h-auto max-md:flex-wrap max-md:gap-2 max-md:px-3 max-md:py-2">
           <button
             type="button"
             onClick={() => navigate({ tab: "overview" })}
@@ -177,7 +177,7 @@ function AppShell() {
           </button>
 
           <nav
-            className="flex min-w-0 items-center justify-self-center gap-0.5 rounded-[10px] bg-surface2 p-[3px] max-md:order-3 max-md:w-full max-md:justify-center max-md:overflow-x-auto"
+            className="rb-segments rb-main-nav min-w-0 justify-self-center max-md:order-3 max-md:w-full"
             aria-label="主导航"
           >
             {TAB_ITEMS.map(({ tab: item, label }) => {
@@ -188,13 +188,9 @@ function AppShell() {
                   type="button"
                   aria-current={active ? "page" : undefined}
                   onClick={() => navigate(tabRoute(item, route))}
-                  className={cx(
-                    "whitespace-nowrap rounded-[7px] px-3 py-1.5 text-[13px] transition",
-                    active
-                      ? "bg-surface font-semibold text-text shadow-xs ring-1 ring-border"
-                      : "text-faint hover:text-muted",
-                  )}
+                  className="flex items-center justify-center h-6 gap-1 whitespace-nowrap px-3 text-[12.5px] max-md:h-8 max-md:flex-1 max-md:px-1 [&>svg]:size-3.5 max-[1150px]:[&>svg]:hidden"
                 >
+                  <NavIcon name={item} />
                   {label}
                 </button>
               );
@@ -217,7 +213,7 @@ function AppShell() {
               title="刷新当前页"
               aria-label="刷新当前页"
               onClick={() => setReloadSignal((n) => n + 1)}
-              className="grid size-[30px] flex-none place-items-center rounded-[9px] border border-border bg-surface text-muted transition hover:border-line-strong hover:bg-surface2 hover:text-text"
+              className="grid size-[26px] max-md:size-[30px] flex-none place-items-center rounded-[9px] border border-border bg-surface text-muted transition hover:border-line-strong hover:bg-surface2 hover:text-text"
             >
               <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="size-3.5">
                 <path
@@ -240,7 +236,7 @@ function AppShell() {
               onClick={toggleTheme}
               aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
               title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-              className="grid size-[30px] flex-none place-items-center rounded-[9px] border border-border bg-surface text-muted transition hover:border-line-strong hover:bg-surface2 hover:text-text"
+              className="grid size-[26px] max-md:size-[30px] flex-none place-items-center rounded-[9px] border border-border bg-surface text-muted transition hover:border-line-strong hover:bg-surface2 hover:text-text"
             >
               {theme === "dark" ? (
                 <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="size-[15px]">
@@ -258,7 +254,7 @@ function AppShell() {
               onClick={() => navigate({ tab: "settings", view: "models" })}
               title="设置与账号"
               aria-label="打开设置"
-              className="grid size-[30px] flex-none place-items-center rounded-full border border-border bg-accent-soft text-accent-ink transition hover:border-line-strong hover:bg-accent/20"
+              className="grid size-[26px] max-md:size-[30px] flex-none place-items-center rounded-full border border-border bg-accent-soft text-accent-ink transition hover:border-line-strong hover:bg-accent/20"
             >
               <svg
                 viewBox="0 0 20 20"

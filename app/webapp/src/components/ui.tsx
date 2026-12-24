@@ -13,8 +13,8 @@ type ButtonVariant = "default" | "primary" | "ghost" | "danger";
 type ButtonSize = "md" | "sm" | "xs";
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
-  default: "bg-surface2 text-text hover:brightness-95",
-  primary: "bg-accent text-white hover:brightness-105",
+  default: "bg-surface2 text-text hover:bg-surface3",
+  primary: "bg-accent text-accent-fg hover:brightness-105",
   ghost: "bg-transparent border-border hover:bg-surface2",
   danger: "bg-transparent border-bad/40 text-bad hover:bg-bad/10",
 };
@@ -39,7 +39,7 @@ export function Button({
     <button
       type={type}
       className={cx(
-        "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[9px] border border-transparent transition disabled:opacity-55",
+        "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[9px] border border-transparent font-medium transition enabled:active:brightness-90 disabled:opacity-55",
         BUTTON_SIZES[size],
         BUTTON_VARIANTS[variant],
         className,
@@ -50,11 +50,11 @@ export function Button({
 }
 
 const BADGE_VARIANTS: Record<BadgeVariant, string> = {
-  default: "text-muted border-border",
-  done: "text-ok border-ok/40 bg-ok-soft",
-  closed: "text-bad border-bad/35 bg-rose-soft",
-  info: "text-accent-ink border-accent/40 bg-accent-soft",
-  warn: "text-amber border-amber/40 bg-amber-soft",
+  default: "text-muted bg-surface2",
+  done: "text-ok bg-ok-soft",
+  closed: "text-bad bg-rose-soft",
+  info: "text-accent-ink bg-accent-soft",
+  warn: "text-amber bg-amber-soft",
 };
 
 export function Badge({
@@ -69,7 +69,7 @@ export function Badge({
   return (
     <span
       className={cx(
-        "inline-block whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[11px] leading-normal",
+        "inline-block whitespace-nowrap rounded-md px-2 py-0.5 font-medium text-[11px] leading-normal",
         BADGE_VARIANTS[variant],
         className,
       )}
@@ -513,7 +513,7 @@ export function Segmented<T extends string>({
 }) {
   return (
     <div
-      className="inline-flex rounded-full border border-border bg-surface p-0.5"
+      className="rb-segments"
       role="group"
       aria-label={label}
     >
@@ -521,13 +521,7 @@ export function Segmented<T extends string>({
         <button
           key={option.value}
           type="button"
-          className={cx(
-            "rounded-full px-3 py-1 text-xs outline-none transition",
-            "focus-visible:ring-2 focus-visible:ring-accent/35",
-            value === option.value
-              ? "bg-accent font-semibold text-[color:var(--rb-surface)] shadow-sm"
-              : "text-muted hover:text-text",
-          )}
+          className="px-3 py-1.5 text-[13px]"
           aria-pressed={value === option.value}
           onClick={() => onChange(option.value)}
         >

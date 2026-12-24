@@ -1,3 +1,4 @@
+import { NavIcon } from "../components/NavIcon.tsx";
 import type { SettingsView } from "../lib/router.ts";
 import { SideNav, SideNavGroup, SideNavItem } from "../components/SideNav.tsx";
 import { ModelsView } from "./manage/ModelsView.tsx";
@@ -132,7 +133,7 @@ export function SettingsPage({
   return (
     <div className="flex h-full min-h-0 max-[820px]:flex-col">
       <SettingsNav companion={!!enabled} view={view} onViewChange={onViewChange} onLogout={onLogout} />
-      <div className="rb-thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg px-[clamp(14px,3vw,34px)] pb-12 pt-5 max-[820px]:px-3.5 max-[820px]:pb-10 max-[820px]:pt-3">
+      <div className={`rb-thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg px-[clamp(14px,3vw,34px)] pb-12 pt-5 max-[820px]:px-3.5 max-[820px]:pb-10 max-[820px]:pt-3 ${view === "models" ? "mx-auto w-full max-w-[980px]" : ""}`}>
         <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
           <h1 className="rb-display m-0 text-[22px] font-semibold leading-tight">{LABELS[view]}</h1>
           {view === "reads" ? (
@@ -194,6 +195,7 @@ function SettingsNav({
               key={item}
               active={view === item}
               onClick={() => onViewChange(item)}
+              icon={<NavIcon name={item} />}
               label={LABELS[item]}
             />
           ))}
