@@ -130,7 +130,7 @@ export interface Config {
   };
   adapters: {
     feishu: { enabled: boolean; domain: "feishu" | "lark"; fetchSenderName: boolean; reactions: boolean; logRawEmoji: boolean };
-    /** 自建 Matrix（Continuwuity）。token 走环境变量 MATRIX_TOKEN，不进配置文件 */
+    /** 自建 Matrix（Continuwuity）。管理台凭据优先，回退环境变量 MATRIX_TOKEN */
     matrix: {
       enabled: boolean;
       homeserver: string;

@@ -4,7 +4,7 @@ import { loadConfig } from "./config.ts";
 import { App } from "./app.ts";
 import { resolveModel } from "./agent/engine.ts";
 import { createFeishuAdapter, effectiveFeishuCredentials } from "./ops/feishu-connection.ts";
-import { MatrixAdapter } from "./adapters/matrix.ts";
+import { createMatrixAdapter, matrixCredentials } from "./ops/matrix-connection.ts";
 import { MockAdapter } from "./adapters/mock.ts";
 import { WebAdapter } from "./adapters/web.ts";
 import { Logger } from "./core/logger.ts";
@@ -20,7 +20,7 @@ import { ensureProjectHygieneSkill } from "./ops/project-hygiene.ts";
 import { ensureSchedulePool } from "./core/schedules.ts";
 import { configureExecutorCache } from "./ops/executors.ts";
 import { acquireLock, releaseLock } from "./core/lockfile.ts";
-import { ensureRuntime, ensureHostSandboxLinks, ensureSharedWorkspace, runtimeSubdirs, sharedDir, filesDir, mediaInboxDir } from "./core/runtime.ts";
+import { ensureRuntime, ensureHostSandboxLinks, ensureSharedWorkspace, runtimeSubdirs, sharedDir } from "./core/runtime.ts";
 import { useRuntimePrompts } from "./agent/template.ts";
 import { loadSchedulerSettings } from "./ops/scheduler-settings.ts";
 import { loadSteerSettings } from "./ops/steer-settings.ts";
@@ -97,21 +97,11 @@ async function main() {
       }
     }
   }
-  if (cfg.adapters.matrix.enabled && process.env.MATRIX_TOKEN)
-    app.hub.addAdapter(
-      new MatrixAdapter(
-        {
-          homeserver: cfg.adapters.matrix.homeserver,
-          userId: cfg.adapters.matrix.userId,
-          accessToken: process.env.MATRIX_TOKEN,
-          stateFile: path.join(cfg.dataDir, "matrix-sync.json"),
-          media: { dir: mediaInboxDir(cfg), maxEdge: cfg.media.maxEdge, maxBytes: cfg.media.maxBytes },
-          filesDir: filesDir(cfg),
-        },
-        log,
-      ),
-    );
-  else if (cfg.adapters.matrix.enabled) log.warn("adapters.matrix 开着但没有 MATRIX_TOKEN，跳过");
+  try {
+    const matrix = matrixCredentials(cfg);
+    if (matrix.enabled && matrix.accessToken) app.hub.addAdapter(createMatrixAdapter(cfg, log, matrix));
+    else if (matrix.enabled) log.warn("Matrix 未提供令牌，跳过连接");
+  } catch { log.warn("Matrix 本机凭据读取失败，跳过连接"); }
 
   // 测试池（platform=mock）：send 只记在内存里，不发任何真实 IM。
   // 测试注入走 INJECT_POOL=mock:test，这样她的回复不会落到主人的飞书。

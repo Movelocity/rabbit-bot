@@ -164,7 +164,7 @@ test("API：GET/PUT/DELETE /v1/adapters/feishu 不回显 secret", async () => {
   try {
     const list = await call("/v1/adapters");
     assert.equal(list.status, 200);
-    assert.equal(list.body.data.bots.length, 1);
+    assert.deepEqual(list.body.data.bots.map((bot: { platform: string }) => bot.platform), ["feishu", "matrix"]);
     assert.equal(list.body.data.bots[0].platform, "feishu");
     assert.equal(list.body.data.bots[0].configured, false);
 
@@ -209,4 +209,42 @@ test("API：GET/PUT/DELETE /v1/adapters/feishu 不回显 secret", async () => {
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+test("扫码 API：授权不覆盖原凭据，确认后仅保存一次", async t => {
+  const { cfg, dir } = tmpCfg();
+  cfg.api = { enabled: true, port: 0, host: "127.0.0.1" };
+  const store = new Store(":memory:");
+  const token = "a".repeat(32);
+  const server = await startApiServer({ cfg, store, log, token });
+  t.after(() => {
+    server?.close();
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const original = saveFeishuCredentials(cfg, { appId: "cli_old", appSecret: "old-secret" });
+  const localFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const action = (init.body as URLSearchParams).get("action");
+    if (action === "init") return Response.json({ supported_auth_methods: ["client_secret"] });
+    if (action === "begin") return Response.json({ device_code: "device-private", verification_uri: "https://open.feishu.cn/" });
+    return Response.json({ client_id: "cli_new_12345678", client_secret: "new-secret" });
+  });
+  t.mock.timers.enable({ apis: ["Date"] });
+  const call = async (action: string, body = {}) => {
+    const res = await localFetch(`http://127.0.0.1:${(server!.address() as AddressInfo).port}/v1/adapters/feishu/registration/${action}`, {
+      method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    const json = await res.json();
+    assert.doesNotMatch(JSON.stringify(json), /device-private|new-secret|old-secret/);
+    return { status: res.status, ...json };
+  };
+  const { session_id } = (await call("begin")).data;
+  t.mock.timers.tick(6000);
+  assert.equal((await call("poll", { session_id })).data.status, "ready");
+  assert.equal((await call("apply", { session_id })).status, 409);
+  assert.equal(effectiveFeishuCredentials(cfg).appId, "cli_old");
+  assert.equal((await call("apply", { session_id, replace: true, updated_at: original.updatedAt })).status, 200);
+  const saved = effectiveFeishuCredentials(cfg);
+  assert.equal(saved.appSecret, "new-secret");
+  assert.equal((await call("apply", { session_id, replace: true, updated_at: saved.updatedAt })).status, 400);
 });

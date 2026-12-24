@@ -9,7 +9,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import type { IMAdapter, RecallResult, SendResult } from "./types.ts";
+import type { AdapterStatus, IMAdapter, RecallResult, SendResult } from "./types.ts";
 import type { Attachment, InboundMessage, MediaType, PoolKind } from "../types.ts";
 import type { Logger } from "../core/logger.ts";
 import { mediaId, saveFile, saveImage, type MediaOptions } from "../core/media.ts";
@@ -59,8 +59,22 @@ export class MatrixAdapter implements IMAdapter {
   private sink: ((m: InboundMessage) => void) | null = null;
   private since: string | null = null;
   private stopping = false;
+  private syncAbort = new AbortController();
   private txn = 0;
-  private started = false;
+  private connection: AdapterStatus = {
+    platform: "matrix", state: "stopped", since: Date.now(), connected_at: null, disconnected_at: null, last_gap: null,
+  };
+
+  status(): AdapterStatus { return { ...this.connection }; }
+
+  private transition(state: AdapterStatus["state"]) {
+    if (this.connection.state === state) return;
+    const now = Date.now();
+    this.connection.state = state;
+    this.connection.since = now;
+    if (state === "connected") this.connection.connected_at = now;
+    else this.connection.disconnected_at = now;
+  }
   /** room_id → 是否私聊（成员数 ≤ 2）。首次见到房间时问一次，之后不再问 */
   private kindCache = new Map<string, PoolKind>();
   /** 事件串行队列：下载附件是异步的，顺序不能在池里错乱 */
@@ -85,13 +99,25 @@ export class MatrixAdapter implements IMAdapter {
   async start(sink: (m: InboundMessage) => void) {
     this.sink = sink;
     this.stopping = false;
-    this.started = true;
-    if (!this.since) await this.primeSince();
+    this.syncAbort = new AbortController();
+    this.transition("connecting");
+    try {
+      if (!this.since) {
+        await this.primeSince();
+        if (!this.since) throw new Error("Matrix 未返回同步游标");
+        if (!this.stopping) this.transition("connected");
+      }
+    } catch (e) {
+      await this.stop();
+      throw e;
+    }
     void this.loop();
   }
 
   async stop() {
     this.stopping = true;
+    this.syncAbort.abort();
+    this.transition("stopped");
     this.sink = null;
   }
 
@@ -196,6 +222,7 @@ export class MatrixAdapter implements IMAdapter {
         if (this.since) q.set("since", this.since);
         const data = await this.request("GET", `/sync?${q}`, null, 40_000);
         if (this.stopping) break;
+        this.transition("connected");
         backoff = 1000;
         if (data?.next_batch) {
           this.since = data.next_batch as string;
@@ -204,6 +231,7 @@ export class MatrixAdapter implements IMAdapter {
         await this.handleSync(data);
       } catch (e) {
         if (this.stopping) break;
+        this.transition("reconnecting");
         const msg = e instanceof Error ? e.message : String(e);
         this.log.warn(`Matrix sync 失败，${Math.round(backoff / 1000)}s 后重试：${msg.slice(0, 160)}`);
         await sleep(backoff);
@@ -546,7 +574,7 @@ export class MatrixAdapter implements IMAdapter {
         method,
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.opts.accessToken}` },
         body: body ? JSON.stringify(body) : undefined,
-        signal: ac.signal,
+        signal: apiPath.startsWith("/sync?") ? AbortSignal.any([ac.signal, this.syncAbort.signal]) : ac.signal,
       });
       const text = await res.text();
       if (!res.ok && res.status >= 500) throw new Error(`${res.status} Matrix HTTP error`);

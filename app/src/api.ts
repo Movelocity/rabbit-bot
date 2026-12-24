@@ -100,6 +100,8 @@ import {
   clearFeishuCredentials, createFeishuAdapter, effectiveFeishuCredentials, feishuCredentialView,
   saveFeishuCredentials, verifyFeishuCredentials,
 } from "./ops/feishu-connection.ts";
+import { clearMatrix, createMatrixAdapter, matrixCredentials, parseMatrix, saveMatrix, verifyMatrix } from "./ops/matrix-connection.ts";
+import { FeishuRegistration } from "./ops/feishu-registration.ts";
 import { FeishuAdapter } from "./adapters/feishu.ts";
 import type { Scheduler } from "./core/scheduler.ts";
 
@@ -308,6 +310,17 @@ function feishuConnectionView(d: ApiDeps) {
   };
 }
 
+function matrixConnectionView(d: ApiDeps) {
+  const creds = matrixCredentials(d.cfg);
+  return {
+    platform: "matrix", enabled: creds.enabled, configured: !!creds.accessToken,
+    credential_source: creds.source, homeserver: creds.homeserver,
+    user_id: creds.accessToken || d.cfg.companionShadow ? creds.userId : "",
+    connection: d.hub?.getAdapter("matrix")?.status?.() ?? null,
+    inbound: d.hub?.inboundStats("matrix") ?? { last_stored_at: null },
+  };
+}
+
 export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
   if (d.cfg.api?.enabled === false) return null;
   // 老库第一次启动：把 runtime/business 的文件地图导一次；之后只读 SQLite
@@ -335,6 +348,8 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
   const cacheTtlFor = (pathname: string): number =>
     CACHE_TTL.find(([re]) => re.test(pathname))?.[1] ?? 0;
 
+  const registration = new FeishuRegistration();
+  let matrixBusy = false;
   const server = http.createServer(async (req, res) => {
     const started = Date.now();
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -1418,17 +1433,88 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
           throw new HttpError(404, "用法：GET|PUT /v1/scheduler、GET /v1/scheduler/status、GET|PUT /v1/scheduler/steer、PUT /v1/scheduler/paused");
         }
         case "adapters": {
-          // 机器人列表：目前只有飞书，后续 IM 适配器接进来时在这里追加摘要
+          // 各平台仅返回公开的连接信息。
           if (parts.length === 2 && method === "GET") {
-            return reply(200, { now: Date.now(), bots: [feishuConnectionView(d)] });
+            return reply(200, { now: Date.now(), bots: [feishuConnectionView(d), matrixConnectionView(d)] });
           }
           // 顶栏 / 飞书对接页：连接态、漏收与入站计数，不返回消息内容
           if (parts.length === 3 && parts[2] === "status" && method === "GET") {
             return reply(200, { now: Date.now(), adapters: d.hub?.adapterStatus() ?? [] });
           }
+          if (parts[2] === "matrix") {
+            if (parts.length === 3 && method === "GET") return reply(200, matrixConnectionView(d));
+            const action = parts.length === 4 ? parts[3] : "";
+            const saving = method === "PUT" && action === "credentials";
+            const clearing = method === "DELETE" && parts.length === 3;
+            if (!saving && !clearing && !(method === "POST" && ["connect", "disconnect"].includes(action))) {
+              throw new HttpError(404, "未知 Matrix 操作");
+            }
+            if (matrixBusy) throw new HttpError(409, "Matrix 正在更新，请稍后再试");
+            matrixBusy = true;
+            try {
+              if (clearing || action === "disconnect") {
+                if (clearing) clearMatrix(d.cfg);
+                await d.hub?.removeAdapter("matrix");
+              } else {
+                const original = d.cfg.adapters.matrix;
+                let creds;
+                try {
+                  creds = saving ? parseMatrix(body) : matrixCredentials(d.cfg);
+                  if (!creds.accessToken) throw new Error("请先配置 Matrix 凭据");
+                  if (d.cfg.companionShadow && (!original.enabled || creds.userId !== original.userId ||
+                    creds.homeserver.replace(/\/+$/, "") !== original.homeserver.replace(/\/+$/, ""))) {
+                    throw new Error("陪伴模式已绑定 Matrix 身份，请保留原服务器与账号");
+                  }
+                  await verifyMatrix(creds);
+                } catch (e) { throw new HttpError(400, (e as Error).message); }
+                if (saving) saveMatrix(d.cfg, creds);
+                if (d.hub) {
+                  try { await d.hub.replaceAdapter(createMatrixAdapter(d.cfg, d.log, creds)); }
+                  catch {
+                    await d.hub.removeAdapter("matrix");
+                    throw new HttpError(502, "Matrix 凭据已验证，但同步失败，请检查服务器后重新连接");
+                  }
+                }
+              }
+              return reply(200, matrixConnectionView(d));
+            } finally { matrixBusy = false; }
+          }
           if (parts[2] !== "feishu") throw new HttpError(404, "用法：GET /v1/adapters/status、/v1/adapters/feishu");
 
           if (parts.length === 3 && method === "GET") return reply(200, feishuConnectionView(d));
+
+          if (parts.length === 5 && parts[3] === "registration" && method === "POST") {
+            const id = String(body.session_id ?? "");
+            try {
+              switch (parts[4]) {
+                case "begin": return reply(200, await registration.begin());
+                case "poll": return reply(200, await registration.poll(id));
+                case "cancel":
+                  registration.cancel(id);
+                  return reply(200, { cancelled: true });
+                case "apply": {
+                  const current = effectiveFeishuCredentials(d.cfg);
+                  if (current.source !== "none" && (body.replace !== true || body.updated_at !== current.updatedAt)) {
+                    throw new HttpError(409, "已有飞书凭据，请刷新后确认替换");
+                  }
+                  registration.apply(id, creds => saveFeishuCredentials(d.cfg, { ...creds, domain: "feishu" }));
+                  break;
+                }
+                default: throw new HttpError(404, "未知扫码操作");
+              }
+            } catch (e) {
+              if (e instanceof HttpError) throw e;
+              throw new HttpError(400, (e as Error).message);
+            }
+            if (d.hub) {
+              const adapter = createFeishuAdapter(d.cfg, { store: d.store, emoji: d.hub.emoji, log: d.log });
+              if (adapter) {
+                try { await d.hub.replaceAdapter(adapter, true); }
+                catch { throw new HttpError(502, "凭据已保存，连接失败，请点击建立连接重试"); }
+              }
+            }
+            return reply(200, feishuConnectionView(d));
+          }
 
           // 删除运行时凭据，回退环境变量；同时断开当前连接，避免继续用旧凭据
           if (parts.length === 3 && method === "DELETE") {

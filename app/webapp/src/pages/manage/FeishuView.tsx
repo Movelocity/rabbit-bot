@@ -1,3 +1,4 @@
+import { FeishuRegistrationCard } from "./FeishuRegistrationCard.tsx";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../../lib/api-context.tsx";
 import { usePolling } from "../../lib/use-polling.ts";
@@ -219,6 +220,14 @@ export function FeishuView({ reloadSignal, onBack }: { reloadSignal: number; onB
         </div>
       </Card>
 
+      {info && <FeishuRegistrationCard info={info} now={nowMs} disabled={!!busy} onSaved={view => {
+        setInfo(view);
+        setDomain(view.domain);
+        setAppId("");
+        setAppSecret("");
+        setNote({ text: "" });
+      }} />}
+
       <div className="grid gap-3 md:grid-cols-2">
         <Card>
           <CardHead>
@@ -330,7 +339,7 @@ export function FeishuView({ reloadSignal, onBack }: { reloadSignal: number; onB
 
         <Card>
           <CardHead>
-            <CardTitle>凭据</CardTitle>
+            <CardTitle>手动配置凭据</CardTitle>
             <Badge variant={runtimeCreds ? "info" : info?.credential_source === "env" ? "default" : "closed"}>
               {runtimeCreds ? "管理台保存" : info?.credential_source === "env" ? "环境变量" : "未配置"}
             </Badge>

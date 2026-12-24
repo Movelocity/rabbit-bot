@@ -3,8 +3,9 @@ import { useApi } from "../../lib/api-context.tsx";
 import { usePolling } from "../../lib/use-polling.ts";
 import { cx } from "../../lib/cx.ts";
 import { formatTs, friendlyError } from "../../lib/format.ts";
-import type { BotsResponse, FeishuConnectionInfo } from "../../lib/types.ts";
+import type { BotsResponse } from "../../lib/types.ts";
 import { Badge, Button, Card, CardHead, CardTitle, StatusText } from "../../components/ui.tsx";
+import { MatrixView } from "./MatrixView.tsx";
 import { FeishuView } from "./FeishuView.tsx";
 
 const STATE_LABEL: Record<string, string> = {
@@ -33,7 +34,7 @@ function dotClass(state: string | undefined, missed: number): string {
   return "bg-muted";
 }
 
-function Summary({ bot }: { bot: FeishuConnectionInfo }) {
+function Summary({ bot }: { bot: BotsResponse["bots"][number] }) {
   const state = bot.connection?.state ?? "stopped";
   const gap = bot.connection?.last_gap;
   return (
@@ -48,7 +49,7 @@ function Summary({ bot }: { bot: FeishuConnectionInfo }) {
         {!bot.configured ? <Badge variant="warn">缺少凭据</Badge> : null}
       </div>
       <p className="mt-1.5 truncate text-[11.5px] text-muted">
-        {bot.app_id_masked ?? "未配置 App ID"} · {SOURCE_LABEL[bot.credential_source] ?? bot.credential_source} · 最近入库{" "}
+        {bot.platform === "matrix" ? bot.user_id || "未配置 Matrix 账号" : bot.app_id_masked ?? "未配置 App ID"} · {SOURCE_LABEL[bot.credential_source] ?? bot.credential_source} · 最近入库{" "}
         {formatTs(bot.inbound.last_stored_at) || "—"}
       </p>
     </div>
@@ -65,7 +66,7 @@ export function BotsView({
   reloadSignal: number;
 }) {
   const request = useApi();
-  const [bots, setBots] = useState<FeishuConnectionInfo[]>([]);
+  const [bots, setBots] = useState<BotsResponse["bots"]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -83,6 +84,8 @@ export function BotsView({
 
   useEffect(() => { void load(); }, [load, reloadSignal]);
   usePolling(load, 5000, !bot);
+
+  if (bot === "matrix") return <MatrixView reloadSignal={reloadSignal} onBack={() => onOpen(undefined)} />;
 
   if (bot === "feishu") {
     return <FeishuView reloadSignal={reloadSignal} onBack={() => onOpen(undefined)} />;
@@ -104,7 +107,7 @@ export function BotsView({
     <div className="max-w-5xl space-y-4">
       <Card>
         <CardHead>
-          <CardTitle>已接入的机器人</CardTitle>
+          <CardTitle>机器人管理</CardTitle>
           <span className="text-[11px] text-faint">{loading ? "读取中…" : `${bots.length} 个`}</span>
         </CardHead>
         {bots.length ? (
@@ -118,7 +121,7 @@ export function BotsView({
                 >
                   <Summary bot={item} />
                   <span className="ml-auto flex flex-none items-center gap-1 text-[11.5px] text-muted">
-                    查看详情
+                    {item.configured ? "查看详情" : item.platform === "matrix" ? "配置账号" : "扫码创建或手动配置"}
                     <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="size-3.5">
                       <path d="m6 4 4 4-4 4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
@@ -131,7 +134,7 @@ export function BotsView({
           <p className="mt-3 text-[12px] text-muted">还没有可展示的机器人。</p>
         )}
         <p className="mt-3 text-[11px] leading-relaxed text-faint">
-          点进详情可以看连接健康、入站全链路计数、漏收核对和凭据管理。
+          飞书支持扫码创建，Matrix 可用已有账号的 Access Token 接入。
         </p>
       </Card>
       {error ? <StatusText text={error} error /> : null}

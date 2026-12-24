@@ -522,9 +522,20 @@ export interface FeishuGapCheckResponse {
   view: FeishuConnectionInfo;
 }
 
+export interface MatrixConnectionInfo {
+  platform: "matrix";
+  homeserver: string;
+  user_id: string;
+  enabled: boolean;
+  configured: boolean;
+  credential_source: "runtime" | "env" | "none";
+  connection: AdapterStatus | null;
+  inbound: Pick<HubInboundStats, "last_stored_at">;
+}
+
 export interface BotsResponse {
   now: number;
-  bots: FeishuConnectionInfo[];
+  bots: (FeishuConnectionInfo | MatrixConnectionInfo)[];
 }
 
 export type ScheduleKind = "cron" | "delay";export type ScheduleStatus = "active" | "cancelled" | "done";

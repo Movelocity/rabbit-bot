@@ -683,7 +683,7 @@ export function OverviewPage({ reloadSignal }: { reloadSignal: number }) {
                       matrixAdapter?.state === "connected" ? "bg-ok" : "bg-faint",
                     )}
                   />
-                  {matrixAdapter?.state === "connected" ? "已连接" : "未启用"}
+                  {matrixAdapter ? ({ connected: "已连接", connecting: "连接中", reconnecting: "重连中", stopped: "已停止" })[matrixAdapter.state] : "未连接"}
                 </span>
               </li>
             </ul>

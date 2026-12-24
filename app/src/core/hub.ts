@@ -102,6 +102,12 @@ export class Hub {
     const a = this.adapters.get(platform);
     if (a) await a.stop();
   }
+  /** 移除发送路径，避免删除凭据后仍用旧实例发消息。 */
+  async removeAdapter(platform: string) {
+    const adapter = this.adapters.get(platform);
+    this.adapters.delete(platform);
+    await adapter?.stop();
+  }
   /** 换一份适配器（如凭据更新后重建）：先停旧的，再挂新的并启动 */
   async replaceAdapter(a: IMAdapter, start = true) {
     const old = this.adapters.get(a.platform);
