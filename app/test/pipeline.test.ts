@@ -266,15 +266,15 @@ test("模型报错：程序自己发一条系统提示（不走模型、不进�
   t.dm("在吗");
   await t.settle(30_000);
 
-  const hits = () => t.mock.sent.filter((x: any) => String(x.content).includes("〔系统〕"));
+  const hits = () => t.mock.sent.filter((x: any) => String(x.content).includes("[系统消息]"));
   assert.equal(hits().length, 1, `该发一条系统提示，实际发出：${JSON.stringify(t.mock.sent)}`);
   assert.match(String(hits()[0].content), /上游接口 500/, "要说清是什么故障，不能只发「出错了」");
-  assert.match(String(hits()[0].content), /不是她说的/, "得让人看出这不是她的回复");
+  assert.match(String(hits()[0].content), /^\[系统消息\]/, "要带系统消息标记");
 
   // 不进上下文：库里不该有这条
   for (const pool of t.app.store.listPools()) {
     const rows = t.app.store.recentMessages(pool.pool_id, 100) as any[];
-    assert.equal(rows.filter((r: any) => String(r.text ?? "").includes("〔系统〕")).length, 0, "系统提示不能入库");
+    assert.equal(rows.filter((r: any) => String(r.text ?? "").includes("[系统消息]")).length, 0, "系统提示不能入库");
   }
   // 游标没被消费：他这句话还等着，恢复后能接着回
   assert.equal(t.app.store.poolsWithUnread().length, 1, "报错不能让他的消息被吃掉");

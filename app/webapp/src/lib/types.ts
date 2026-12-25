@@ -402,6 +402,12 @@ export interface SteerSettingsResponse extends SteerSettings {
   supports_steer: boolean;
 }
 
+export interface AckReactionSettings {
+  enabled: boolean;
+  feishuEmoji: string;
+  matrixEmoji: string;
+}
+
 export interface SchedulerStatus {
   /** 后端是否注入调度器；否时只有设置、没有运行态 */
   available: boolean;

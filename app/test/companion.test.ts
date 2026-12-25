@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeClock } from "../src/core/clock.ts";
@@ -683,4 +683,238 @@ test("upgrade preserves old Shadow observations and wakes pending candidates onc
   assert.equal(updated.snapshot(time + 2 * H).mind.days[0].checks, 4);
   const again = new Companion(store, binding, "Asia/Shanghai");
   assert.ok(again.state().next_check > time + 2 * H);
+});
+
+test("privateTurn guardBridgeToolCall allows current-session image send while blocking cross-pool and view/download", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "rb-companion-guard-"));
+  const old = process.env.RABBIT_BOT_PROFILE;
+  process.env.RABBIT_BOT_PROFILE = "codex";
+  t.after(() => {
+    if (old === undefined) delete process.env.RABBIT_BOT_PROFILE;
+    else process.env.RABBIT_BOT_PROFILE = old;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const cfg = loadConfig();
+  Object.assign(cfg, {
+    dataDir: dir,
+    runtimeDir: dir,
+    logDir: dir,
+    companionShadow: binding,
+    exec: { ...cfg.exec, dir },
+  });
+  Object.assign(cfg.adapters.matrix, { enabled: true, userId: binding.bot });
+  const logger: any = { info() {}, warn() {}, debug() {}, wake() {}, error() {} };
+  const app = new App({
+    clock: new FakeClock(time),
+    cfg,
+    logger,
+    model: { provider: "codex", id: "test" } as any,
+    modelRuntime: {} as any,
+    dbFile: ":memory:",
+    inMemorySessions: true,
+  });
+  const otherMsg = app.store.insertMessage({
+    platform: "web",
+    pool_kind: "private",
+    external_chat_id: "web",
+    sender_id: binding.peer,
+    sender_name: "",
+    ts: time,
+    msg_id: crypto.randomUUID(),
+    text: "other pool",
+    mentions: [],
+    is_mention_me: false,
+    media_type: "text",
+    reply_to: null,
+  })!;
+  const privMsg = app.store.insertMessage({
+    platform: "matrix",
+    pool_kind: "private",
+    external_chat_id: binding.room,
+    sender_id: binding.peer,
+    sender_name: "",
+    ts: time,
+    msg_id: crypto.randomUUID(),
+    text: "priv pool",
+    mentions: [],
+    is_mention_me: false,
+    media_type: "text",
+    reply_to: null,
+  })!;
+  const privAlias = app.store.poolAlias(privMsg.pool_id);
+  const otherAlias = app.store.poolAlias(otherMsg.pool_id);
+  (app as any).privateTurn = true;
+  const guard = (tool: string, args: unknown) => (app as any).guardBridgeToolCall(tool, args);
+
+  assert.equal(guard("chat", { action: "send", pool: privAlias, image: "shared/a.png", content: "看看这张图" }), null);
+  assert.equal(guard("chat", { action: "send", image: "shared/a.png", content: "默认本会话" }), null);
+
+  const crossImg = guard("chat", { action: "send", pool: otherAlias, image: "shared/a.png", content: "跨池发图" });
+  assert.equal(crossImg?.block, true);
+  assert.match(crossImg?.message ?? "", /私聊隔离/);
+
+  const crossText = guard("chat", { action: "send", pool: otherAlias, content: "跨池文本" });
+  assert.equal(crossText?.block, true);
+
+  const viewBlocked = guard("chat", { action: "view", path: "图片#img_x" });
+  assert.equal(viewBlocked?.block, true);
+
+  const downloadBlocked = guard("chat", { action: "download", id: "file_x" });
+  assert.equal(downloadBlocked?.block, true);
+
+  await app.stop();
+});
+
+test("privateTurn sends shared image through fake Matrix adapter and records outgoing media_type=image", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "rb-companion-img-"));
+  const old = process.env.RABBIT_BOT_PROFILE;
+  process.env.RABBIT_BOT_PROFILE = "codex";
+  t.after(() => {
+    if (old === undefined) delete process.env.RABBIT_BOT_PROFILE;
+    else process.env.RABBIT_BOT_PROFILE = old;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  mkdirSync(join(dir, "shared"), { recursive: true });
+  const imgFile = join(dir, "shared", "astra.png");
+  writeFileSync(imgFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+  const cfg = loadConfig();
+  Object.assign(cfg, {
+    dataDir: dir,
+    runtimeDir: dir,
+    logDir: dir,
+    companionShadow: binding,
+    exec: { ...cfg.exec, dir },
+    send: { ...cfg.send, confirmWaitMs: 0, pacing: { ...cfg.send.pacing, enabled: false } },
+  });
+  Object.assign(cfg.adapters.matrix, { enabled: true, userId: binding.bot });
+  const errors: string[] = [];
+  const logger: any = {
+    info() {},
+    warn() {},
+    debug() {},
+    wake() {},
+    error(e: string) {
+      errors.push(e);
+    },
+  };
+  const clock = new FakeClock(time);
+  const app = new App({
+    clock,
+    cfg,
+    logger,
+    model: { provider: "codex", id: "test" } as any,
+    modelRuntime: {} as any,
+    dbFile: ":memory:",
+    inMemorySessions: true,
+  });
+
+  const sentImages: Array<{ chatId: string; filePath: string; opts: unknown }> = [];
+  app.hub.addAdapter({
+    platform: "matrix",
+    async verifyPair() {
+      return true;
+    },
+    async start() {},
+    async stop() {},
+    async sendText() {
+      return { msgId: "$txt-1" };
+    },
+    async sendImage(chatId, filePath, opts) {
+      sentImages.push({ chatId, filePath, opts });
+      return { msgId: "$img-1" };
+    },
+  });
+
+  const otherMsg = app.store.insertMessage({
+    platform: "web",
+    pool_kind: "private",
+    external_chat_id: "web",
+    sender_id: binding.peer,
+    sender_name: "",
+    ts: clock.now(),
+    msg_id: crypto.randomUUID(),
+    text: "other",
+    mentions: [],
+    is_mention_me: false,
+    media_type: "text",
+    reply_to: null,
+  })!;
+  const privMsg = app.store.insertMessage({
+    platform: "matrix",
+    pool_kind: "private",
+    external_chat_id: binding.room,
+    sender_id: binding.peer,
+    sender_name: "",
+    ts: clock.now(),
+    msg_id: crypto.randomUUID(),
+    text: "发一张图给我看看",
+    mentions: [],
+    is_mention_me: false,
+    media_type: "text",
+    reply_to: null,
+  })!;
+  const privAlias = app.store.poolAlias(privMsg.pool_id);
+  const otherAlias = app.store.poolAlias(otherMsg.pool_id);
+
+  let crossBlocked: { block: boolean; message: string } | null = null;
+  let viewBlocked: { block: boolean; message: string } | null = null;
+  let downloadBlocked: { block: boolean; message: string } | null = null;
+  let toolOk = false;
+
+  (app as any).privateEngine.run = async () => {
+    const engine = (app as any).privateEngine;
+    const chatTool = engine.d.tools.find((tool: any) => tool.name === "chat");
+    const precheck = engine.d.beforeBridgeToolCall("chat", {
+      action: "send",
+      pool: privAlias,
+      image: "shared/astra.png",
+      content: "出片啦",
+    });
+    assert.equal(precheck, null);
+    const res = await chatTool.execute("call-1", {
+      action: "send",
+      pool: privAlias,
+      image: "shared/astra.png",
+      content: "出片啦",
+    });
+    toolOk = res?.details?.ok === true;
+    crossBlocked = engine.d.beforeBridgeToolCall("chat", {
+      action: "send",
+      pool: otherAlias,
+      image: "shared/astra.png",
+      content: "越权",
+    });
+    viewBlocked = engine.d.beforeBridgeToolCall("chat", { action: "view", path: "图片#img_x" });
+    downloadBlocked = engine.d.beforeBridgeToolCall("chat", { action: "download", id: "file_x" });
+    return {
+      assistantText: "",
+      llmCalls: 1,
+      tokens: 10,
+      aborted: false,
+      toolCalls: [{ name: "chat", args: { action: "send", pool: privAlias, image: "shared/astra.png" }, ok: toolOk }],
+    };
+  };
+
+  await app.handleWake(makeWake("message", [privMsg.pool_id]));
+
+  assert.deepEqual(errors, []);
+  assert.equal(toolOk, true);
+  assert.equal(sentImages.length, 1);
+  assert.equal(sentImages[0].chatId, binding.room);
+  assert.equal(realpathSync(sentImages[0].filePath), realpathSync(imgFile));
+  assert.deepEqual(sentImages[0].opts, { caption: "出片啦", mime: undefined });
+  assert.equal((crossBlocked as any)?.block, true);
+  assert.equal((viewBlocked as any)?.block, true);
+  assert.equal((downloadBlocked as any)?.block, true);
+
+  const recent = app.store.recentMessages(privMsg.pool_id, 10);
+  const imgRow = recent.find((m) => m.msg_id === "$img-1");
+  assert.ok(imgRow);
+  assert.equal(imgRow.from_self, true);
+  assert.equal(imgRow.media_type, "image");
+  assert.equal(imgRow.text, "[图片：出片啦]");
+  assert.equal(app.store.recentWakeLogs(1)[0]?.outcome, "ok");
+
+  await app.stop();
 });

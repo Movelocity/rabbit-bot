@@ -3,6 +3,7 @@ import { useApi } from "../../lib/api-context.tsx";
 import { cx } from "../../lib/cx.ts";
 import { friendlyError, num } from "../../lib/format.ts";
 import type {
+  AckReactionSettings,
   ContextLimitSettings,
   LimitStatus,
   MemoryReviewSettings,
@@ -49,6 +50,12 @@ const DEFAULT_STEER: SteerSettingsResponse = {
   pacingEnabled: true,
   adapter: "antigravity",
   supports_steer: false,
+};
+
+const DEFAULT_ACK_REACTION: AckReactionSettings = {
+  enabled: false,
+  feishuEmoji: "OnIt",
+  matrixEmoji: "👀",
 };
 
 function InlineNote({ note }: { note: Note }) {
@@ -171,6 +178,10 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
   const [steerStatus, setSteerStatus] = useState<Note>({ text: "" });
   const [steerSaving, setSteerSaving] = useState(false);
 
+  const [ackReaction, setAckReaction] = useState<AckReactionSettings>(DEFAULT_ACK_REACTION);
+  const [ackReactionStatus, setAckReactionStatus] = useState<Note>({ text: "" });
+  const [ackReactionSaving, setAckReactionSaving] = useState(false);
+
   const [hygiene, setHygiene] = useState<ProjectHygieneResponse | null>(null);
   const [hygieneDraft, setHygieneDraft] = useState<ProjectHygieneSettings | null>(null);
   const [hygieneStatus, setHygieneStatus] = useState<Note>({ text: "" });
@@ -186,11 +197,12 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [st, ufa, s, stCfg, m, w, sr, ls, cl, ph] = await Promise.all([
+      const [st, ufa, s, stCfg, arCfg, m, w, sr, ls, cl, ph] = await Promise.all([
         request<SchedulerStatus>("/v1/scheduler/status"),
         request<UfaModeResponse>("/v1/ufa/mode").catch(() => null),
         request<SchedulerSettings>("/v1/scheduler"),
         request<SteerSettingsResponse>("/v1/scheduler/steer").catch(() => null),
+        request<AckReactionSettings>("/v1/scheduler/ack-reaction").catch(() => null),
         request<MemoryReviewSettings>("/v1/memory-review"),
         request<WatchdogSettings>("/v1/watchdog"),
         request<SendReviewSettingsResponse>("/v1/send-review"),
@@ -206,6 +218,7 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
       }
       apply(s);
       if (stCfg) setSteer(stCfg);
+      if (arCfg) setAckReaction(arCfg);
       setMemoryReview(m);
       setWatchdog(w);
       setLimits(ls);
@@ -296,6 +309,34 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
       setSteerStatus({ text: `保存失败：${friendlyError(e)}`, error: true });
     } finally {
       setSteerSaving(false);
+    }
+  };
+
+  const saveAckReaction = async () => {
+    const feishuEmoji = ackReaction.feishuEmoji.trim();
+    const matrixEmoji = ackReaction.matrixEmoji.trim();
+    if (!feishuEmoji || !matrixEmoji) {
+      setAckReactionStatus({ text: "表情标识不能为空", error: true });
+      return;
+    }
+    setAckReactionSaving(true);
+    setAckReactionStatus({ text: "" });
+    try {
+      setAckReaction(
+        await request<AckReactionSettings>("/v1/scheduler/ack-reaction", {
+          method: "PUT",
+          body: {
+            enabled: ackReaction.enabled,
+            feishuEmoji,
+            matrixEmoji,
+          },
+        }),
+      );
+      setAckReactionStatus({ text: "已保存" });
+    } catch (e) {
+      setAckReactionStatus({ text: `保存失败：${friendlyError(e)}`, error: true });
+    } finally {
+      setAckReactionSaving(false);
     }
   };
 
@@ -677,6 +718,56 @@ export function SettingsView({ reloadSignal }: { reloadSignal: number }) {
                 step={100}
                 value={steer.confirmWaitMs}
                 onChange={(e) => setSteer((x) => ({ ...x, confirmWaitMs: Number(e.target.value) }))}
+              />
+            </CompactField>
+          </div>
+        </SettingCard>
+
+        <SettingCard
+          title="消息受理表情回复"
+          badge={
+            <Badge variant={ackReaction.enabled ? "done" : "default"}>
+              {ackReaction.enabled ? "已开启" : "已关闭"}
+            </Badge>
+          }
+          hint={
+            <>
+              开始处理本轮消息时（不是入池去抖时），给每个会话池最后一条用户消息贴「在做了」表情回复，本轮结束自动撤回。飞书需开通{" "}
+              <code>im:message.reactions:write_only</code> 权限。
+            </>
+          }
+          note={ackReactionStatus}
+          saving={ackReactionSaving}
+          disabled={loading}
+          onSave={() => void saveAckReaction()}
+        >
+          <div className="grid grid-cols-3 gap-2 max-[640px]:grid-cols-1">
+            <CompactField label="状态">
+              <Select
+                compact
+                value={ackReaction.enabled ? "on" : "off"}
+                onValueChange={(value) => setAckReaction((x) => ({ ...x, enabled: value === "on" }))}
+                options={[
+                  { value: "off", label: "关闭（默认）" },
+                  { value: "on", label: "开启" },
+                ]}
+                ariaLabel="消息受理表情回复开关"
+              />
+            </CompactField>
+            <CompactField label="飞书表情（emoji_type）">
+              <Input
+                compact
+                value={ackReaction.feishuEmoji}
+                placeholder="OnIt"
+                onChange={(e) => setAckReaction((x) => ({ ...x, feishuEmoji: e.target.value }))}
+              />
+            </CompactField>
+            <CompactField label="Matrix 表情（reaction key）">
+              <Input
+                compact
+                value={ackReaction.matrixEmoji}
+                placeholder="👀"
+                onChange={(e) => setAckReaction((x) => ({ ...x, matrixEmoji: e.target.value }))}
               />
             </CompactField>
           </div>

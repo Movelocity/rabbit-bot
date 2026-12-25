@@ -200,6 +200,31 @@ export class MatrixAdapter implements IMAdapter {
     return true;
   }
 
+  async addReaction(roomId: string, msgId: string, emoji: string): Promise<string | null> {
+    const txn = `${Date.now().toString(36)}-${++this.txn}`;
+    try {
+      const r = await this.request("PUT", `/rooms/${encodeURIComponent(roomId)}/send/m.reaction/${txn}`, {
+        "m.relates_to": { rel_type: "m.annotation", event_id: msgId, key: emoji },
+      });
+      return typeof r?.event_id === "string" && r.event_id ? r.event_id : null;
+    } catch (e) {
+      this.log.warn(`matrix: 给消息 ${msgId} 贴表情 ${emoji} 失败：${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  async removeReaction(roomId: string, _msgId: string, reactionId: string): Promise<boolean> {
+    if (!reactionId) return false;
+    const txn = `${Date.now().toString(36)}-${++this.txn}`;
+    try {
+      await this.request("PUT", `/rooms/${encodeURIComponent(roomId)}/redact/${encodeURIComponent(reactionId)}/${txn}`, {});
+      return true;
+    } catch (e) {
+      this.log.warn(`matrix: 撤回表情 ${reactionId} 失败：${(e as Error).message}`);
+      return false;
+    }
+  }
+
   async recall(roomId: string, msgId: string): Promise<RecallResult> {
     const txn = `${Date.now().toString(36)}-${++this.txn}`;
     try {

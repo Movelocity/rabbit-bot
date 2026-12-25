@@ -23,7 +23,12 @@
     "directPrivate": true,
     "runnerWatchMs": 30000,
     "scheduleTickMs": 30000,
-    "longTaskWarnMs": 600000
+    "longTaskWarnMs": 600000,
+    "ackReaction": {
+      "enabled": false,
+      "feishuEmoji": "OnIt",
+      "matrixEmoji": "👀"
+    }
   },
   "send": {
     "confirmWaitMs": 1000,
@@ -64,7 +69,7 @@
     },
     "errorNotice": {
       "enabled": true,
-      "text": "〔系统〕我这边出了点问题（{reason}）",
+      "text": "[系统消息] 我这边出了点问题（{reason}）",
       "dedupeMinutes": 60,
       "poolKinds": ["private"]
     },
@@ -90,6 +95,11 @@
         "provider": "antigravity",
         "model": "gemini-4-neon-high",
         "label": "Gemini 4 Neon (High)"
+      },
+      {
+        "provider": "antigravity",
+        "model": "gemini-helium-medium",
+        "label": "Gemini Helium (Medium)"
       },
       {
         "provider": "deepseek",

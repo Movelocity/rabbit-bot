@@ -77,7 +77,7 @@ export function isSubscriptionQuotaModel(model: string): boolean {
   const m = String(model ?? "").trim().toLowerCase();
   if (!m) return false;
   if (m.startsWith("antigravity/") || m.startsWith("codex/")) return true;
-  return /^(gemini-4-(carbon|neon|hydrogen)(-|$)|gemini-pro-orchestrator(-|$)|claude-(opus|sonnet)-5-5(-|$))/.test(m);
+  return /^(gemini-4-(carbon|neon|hydrogen)(-|$)|gemini-helium(-|$)|gemini-pro-orchestrator(-|$)|claude-(opus|sonnet)-5-5(-|$))/.test(m);
 }
 
 /** 表里没有的模型：按 flash 的价算，宁可高估也不要把账做漏；订阅配额模型记为 0。 */

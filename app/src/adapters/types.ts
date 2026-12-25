@@ -74,6 +74,10 @@ export interface IMAdapter {
    * 平台长连接事件可能晚到/丢失，轮询能保证贴了表情最终被认。
    */
   listReactions?(msgId: string): Promise<MessageReaction[]>;
+  /** 给指定消息贴一个表情回复（可选）。返回平台 reactionId 供后续撤回 */
+  addReaction?(externalChatId: string, msgId: string, emoji: string): Promise<string | null>;
+  /** 撤回自己贴在某条消息上的表情回复（可选） */
+  removeReaction?(externalChatId: string, msgId: string, reactionId: string): Promise<boolean>;
   /** 撤回自己发出的一条消息（可选；未实现表示该平台不支持）。失败时 error 说明原因 */
   recall?(externalChatId: string, msgId: string): Promise<RecallResult>;
   /** 按需下载消息里的远端附件（可选；未实现表示该平台不支持主动下载） */

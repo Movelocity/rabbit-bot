@@ -685,6 +685,44 @@ export class FeishuAdapter implements IMAdapter {
     return out;
   }
 
+  /** 给指定飞书消息贴表情回复（如 OnIt），返回 reaction_id 供本轮结束撤回。 */
+  async addReaction(_chatId: string, msgId: string, emoji: string): Promise<string | null> {
+    if (!msgId.startsWith("om_")) return null;
+    try {
+      const r: any = await this.client.im.v1.messageReaction.create({
+        path: { message_id: msgId },
+        data: { reaction_type: { emoji_type: emoji } },
+      });
+      if (r?.code !== 0) {
+        this.log.warn(`feishu: 给消息 ${msgId} 贴表情 ${emoji} 失败：code=${r?.code ?? "?"} msg=${r?.msg ?? "未知错误"}`);
+        return null;
+      }
+      const id = r?.data?.reaction_id;
+      return typeof id === "string" && id ? id : null;
+    } catch (e) {
+      this.log.warn(`feishu: 给消息 ${msgId} 贴表情 ${emoji} 异常：${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  /** 撤回指定飞书消息上的表情回复。 */
+  async removeReaction(_chatId: string, msgId: string, reactionId: string): Promise<boolean> {
+    if (!msgId.startsWith("om_") || !reactionId) return false;
+    try {
+      const r: any = await this.client.im.v1.messageReaction.delete({
+        path: { message_id: msgId, reaction_id: reactionId },
+      });
+      if (r?.code !== 0) {
+        this.log.warn(`feishu: 撤回消息 ${msgId} 表情 ${reactionId} 失败：code=${r?.code ?? "?"} msg=${r?.msg ?? "未知错误"}`);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      this.log.warn(`feishu: 撤回消息 ${msgId} 表情 ${reactionId} 异常：${(e as Error).message}`);
+      return false;
+    }
+  }
+
   async recall(_chatId: string, msgId: string): Promise<RecallResult> {
     try {
       const r: any = await this.client.im.v1.message.delete({ path: { message_id: msgId } });

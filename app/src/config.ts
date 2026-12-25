@@ -54,6 +54,15 @@ export interface Config {
     onRunningMessage?: "steer" | "queue";
     /** 是否允许用户在聊天发送 /stop 强制中止当前轮次或取消排队去抖（默认 true） */
     stopCommand?: boolean;
+    /** 开始处理消息（intake 进入本轮唤醒）时，给每个会话池最后一条用户消息贴「在做了」表情回复；本轮结束撤回。默认关闭 */
+    ackReaction?: {
+      /** 是否启用，默认 false */
+      enabled: boolean;
+      /** 飞书 emoji_type，默认 "OnIt"（收到/在做了） */
+      feishuEmoji?: string;
+      /** Matrix m.reaction key，默认 "👀" */
+      matrixEmoji?: string;
+    };
   };
   send: {
     confirmWaitMs: number; confirmViaApi: boolean;

@@ -27,6 +27,7 @@ import { realClock, type Clock } from "./core/clock.ts";
 import { dayKey, fmtShort } from "./core/time.ts";
 import { costUsd } from "./core/pricing.ts";
 import { EmojiTable } from "./core/emoji.ts";
+import { AckReactionTracker } from "./core/ack-reaction.ts";
 import { mediaId, toImageContent } from "./core/media.ts";
 import type { ImagePart } from "./agent/engine.ts";
 import type { Attachment } from "./types.ts";
@@ -265,6 +266,9 @@ export class App {
   }
 
   readonly emoji: EmojiTable;
+  private readonly ackReactions: AckReactionTracker;
+  private activeTurnId: string | null = null;
+  private turnSeq = 0;
   /** 宿主机命令的审批闸门（host 模式下 terminal 才会用它） */
   readonly approval: ApprovalGate;
   /** 任务发布审批闸门：任务先发到原聊天/审批房，主人在 IM 里裁决 */
@@ -324,6 +328,13 @@ export class App {
     } catch (e) { this.log.warn(`工作记忆初始化失败：${(e as Error).message}`); }
     this.emoji = EmojiTable.load(cfg.emoji.table, cfg.emoji.map);
     this.hub = new Hub(this.store, cfg, this.log, this.emoji);
+    this.ackReactions = new AckReactionTracker(
+      () => cfg.scheduler.ackReaction,
+      (platform) => this.hub.getAdapter(platform),
+      (poolId) => this.store.getPool(poolId),
+      this.log,
+      () => this.clock.now(),
+    );
     const binding = bindingFor(cfg.companionShadow, cfg.adapters.matrix.userId);
     if (binding && cfg.adapters.matrix.enabled && o.model.provider === "codex") {
       const c = this.companion = new Companion(this.store,binding,cfg.timezone);
@@ -621,6 +632,7 @@ export class App {
     this.engine.seenPools.add(saved.pool_id);
     this.currentUnread.push(saved);
     this.steeredThisTurn.push({ poolId: saved.pool_id, seq: saved.seq, prevCursor, text: steerText });
+    if (this.activeTurnId && !this.privateTurn) this.ackReactions.markMessages(this.activeTurnId, [saved]);
     this.log.info(`steer-in 已注入活跃会话：${this.store.poolAlias(saved.pool_id)} #${saved.seq}`);
   }
 
@@ -643,8 +655,10 @@ export class App {
       }
       const ref = a?.pool || (this.privateTurn ? this.companion.pool : resolvePrimaryPool(this.store,this.activeWake));
       const id = ref && typeof ref === "string" ? this.store.resolvePool(ref)?.pool_id : null;
-      if ((this.privateTurn && (!["send","skip","help","recall"].includes(action) || a?.image))
-          || (["search","recall","send",""].includes(action) && (!id || !this.hub.allowRead?.(id))))
+      // 放宽非私聊回合向主聊天（companion.pool）的单向 send（如任务汇报 task-relay），仍保留读/搜索隔离。
+      const allowCompanionSend = !this.privateTurn && ["send", ""].includes(action) && id === this.companion.pool;
+      if ((this.privateTurn && !["send","skip","help","recall"].includes(action))
+          || (["search","recall","send",""].includes(action) && (!id || (!allowCompanionSend && !this.hub.allowRead?.(id)))))
         return {block:true,message:"私聊隔离：只允许本会话操作。旧话题用 companion read。"};
     }
     if ((this.o.cfg.scheduler.onRunningMessage ?? "steer") !== "steer") return null;
@@ -676,6 +690,7 @@ export class App {
       .filter((m) => this.store.getPool(m.pool_id)?.kind !== "schedule");
     if (!fresh.length) return null;
     this.currentUnread.push(...fresh);
+    if (this.activeTurnId && !this.privateTurn) this.ackReactions.markMessages(this.activeTurnId, fresh);
     for (const m of fresh) {
       this.steeredThisTurn.push({
         poolId: m.pool_id,
@@ -1363,7 +1378,7 @@ export class App {
 
   /** 把 {reason} 填进配置文案里；错误信息太长就截断，别把整段堆栈发给人 */
   private errorText(reason: string): string {
-    const text = this.o.cfg.limits.errorNotice?.text ?? "〔系统〕我这边出了点问题（{reason}）。";
+    const text = this.o.cfg.limits.errorNotice?.text ?? "[系统消息] 我这边出了点问题（{reason}）。";
     return text.replace("{reason}", (reason || "未知原因").split("\n")[0].slice(0, 120));
   }
 
@@ -1513,6 +1528,8 @@ export class App {
     this.turnCursorsBefore = new Map();
     this.steeredThisTurn = [];
     this.interruptedWake = false;
+    const turnId = `turn-${++this.turnSeq}-${this.clock.now()}`;
+    this.activeTurnId = turnId;
     try {
       await this.handleWakeInner(w);
     } catch (e) {
@@ -1521,6 +1538,8 @@ export class App {
       this.log.error(`唤醒异常：${(e as Error).stack ?? e}`);
       await this.notifySys("crash", this.errorText((e as Error).message)).catch(() => {});
     } finally {
+      void this.ackReactions.clearTurn(turnId);
+      this.activeTurnId = null;
       this.privateTurn = false;
       this.observations = [];
       this.activeWake = null;
@@ -1622,6 +1641,7 @@ export class App {
     }
     this.currentUnread = unread;
     if (!unread.length) return finish(cooling.size ? "skipped:error-backoff" : "skipped:nothing-new");
+    if (this.activeTurnId && !this.privateTurn) this.ackReactions.markMessages(this.activeTurnId, unread);
 
     this.turnEngine.prepareSession?.();
     const involved = new Set<string>(unread.map((m) => m.pool_id));

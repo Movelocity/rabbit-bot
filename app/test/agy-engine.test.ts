@@ -106,6 +106,9 @@ test("agy 辅助函数：模型简写映射、终端噪声清洗与零单价计�
   assert.equal(normalizeAgyModelId("gemini-4-carbon"), "gemini-4-carbon-medium");
   assert.equal(normalizeAgyModelId("Gemini 4 Carbon", "high"), "gemini-4-carbon-high");
   assert.equal(normalizeAgyModelId("gemini-4-carbon-low", "high"), "gemini-4-carbon-low");
+  assert.equal(normalizeAgyModelId("gemini-helium"), "gemini-helium-medium");
+  assert.equal(normalizeAgyModelId("Gemini Helium", "high"), "gemini-helium-high");
+  assert.equal(normalizeAgyModelId("gemini-helium-xhigh", "low"), "gemini-helium-xhigh");
 
   const parsed = parseAgyModelsOutput(
     "\x1b[36m⠋ Fetching available models...\x1b[0m\rgemini-4-carbon-medium    Gemini 4 Carbon (Medium)\nclaude-sonnet-5-5-high    Claude Sonnet 5.5 (High)\n",
@@ -116,6 +119,7 @@ test("agy 辅助函数：模型简写映射、终端噪声清洗与零单价计�
   ]);
 
   assert.equal(costUsd("gemini-4-carbon-medium", { hit: 100_000, miss: 50_000, out: 10_000 }), 0);
+  assert.equal(costUsd("gemini-helium-medium", { hit: 100_000, miss: 50_000, out: 10_000 }), 0);
   assert.ok(costUsd("deepseek-flash", { hit: 100_000, miss: 50_000, out: 10_000 }) > 0);
 });
 

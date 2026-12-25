@@ -83,6 +83,9 @@ import {
   applySteerSettings, effectiveSteerSettings, saveSteerSettings, validateSteerSettings,
 } from "./ops/steer-settings.ts";
 import {
+  applyAckReactionSettings, effectiveAckReactionSettings, saveAckReactionSettings, validateAckReactionSettings,
+} from "./ops/ack-reaction-settings.ts";
+import {
   effectiveMemoryReviewSettings, saveMemoryReviewSettings, validateMemoryReviewSettings,
 } from "./ops/memory-review.ts";
 import {
@@ -1401,6 +1404,26 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
               return reply(200, { ...effectiveSteerSettings(d.cfg), ...meta });
             }
           }
+          if (parts.length === 3 && parts[2] === "ack-reaction") {
+            if (method === "GET") {
+              return reply(200, effectiveAckReactionSettings(d.cfg));
+            }
+            if (method === "PUT") {
+              let settings;
+              try {
+                settings = validateAckReactionSettings(body);
+              } catch (e) {
+                throw new HttpError(400, (e as Error).message);
+              }
+              try {
+                saveAckReactionSettings(d.cfg, settings);
+              } catch (e) {
+                throw new HttpError(500, `写入受理表情设置失败：${(e as Error).message}`);
+              }
+              applyAckReactionSettings(d.cfg, settings);
+              return reply(200, effectiveAckReactionSettings(d.cfg));
+            }
+          }
           if (parts.length === 3 && parts[2] === "paused" && (method === "PUT" || method === "POST")) {
             if (typeof body.paused !== "boolean") {
               throw new HttpError(400, "paused 必须是布尔值（true = 关闭内置 UFA 自动唤醒，false = 开启自动唤醒）");
@@ -1430,7 +1453,7 @@ export async function startApiServer(d: ApiDeps): Promise<http.Server | null> {
             });
             return reply(200, effectiveSchedulerSettings(d.cfg));
           }
-          throw new HttpError(404, "用法：GET|PUT /v1/scheduler、GET /v1/scheduler/status、GET|PUT /v1/scheduler/steer、PUT /v1/scheduler/paused");
+          throw new HttpError(404, "用法：GET|PUT /v1/scheduler、GET /v1/scheduler/status、GET|PUT /v1/scheduler/steer、GET|PUT /v1/scheduler/ack-reaction、PUT /v1/scheduler/paused");
         }
         case "adapters": {
           // 各平台仅返回公开的连接信息。

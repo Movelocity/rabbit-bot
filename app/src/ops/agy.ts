@@ -39,6 +39,10 @@ export const FALLBACK_AGY_MODELS: readonly { model: string; name: string }[] = [
   { model: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)" },
   { model: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)" },
   { model: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" },
+  { model: "gemini-helium-medium", name: "Gemini Helium (Medium)" },
+  { model: "gemini-helium-high", name: "Gemini Helium (High)" },
+  { model: "gemini-helium-xhigh", name: "Gemini Helium (XHigh)" },
+  { model: "gemini-helium-low", name: "Gemini Helium (Low)" },
   { model: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)" },
   { model: "gemini-4-hydrogen-xhigh", name: "Gemini 4 Hydrogen (XHigh)" },
   { model: "gemini-4-hydrogen-medium", name: "Gemini 4 Hydrogen (Medium)" },
@@ -72,6 +76,7 @@ export function normalizeAgyModelId(raw: string, thinkingLevel?: string): string
   const tier = thinkingLevel === "high" ? "high" : thinkingLevel === "low" ? "low" : "medium";
   if (slug === "gemini-4-carbon") return `gemini-4-carbon-${tier}`;
   if (slug === "gemini-4-neon") return `gemini-4-neon-${tier}`;
+  if (slug === "gemini-helium") return `gemini-helium-${tier}`;
   if (slug === "gemini-4-hydrogen") return `gemini-4-hydrogen-${tier}`;
   return clean;
 }
